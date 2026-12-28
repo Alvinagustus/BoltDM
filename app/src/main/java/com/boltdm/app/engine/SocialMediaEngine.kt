@@ -121,15 +121,20 @@ class SocialMediaEngine(private val context: Context) {
         ensureUpToDate(onStatus)
         workDir.mkdirs()
 
-        // Spotify public track link -> resolve Artist + Title and fetch matching audio stream
+        // Resolve public Spotify track links via exact cross-platform match (ISRC) or Artist + Title metadata
         val effectiveTarget: String
         val effectivePreset: VideoQualityPreset
         if (UrlClassifier.isSpotifyUrl(url)) {
-            onStatus("Resolving Spotify track metadata…")
-            val query = resolveSpotifyTrackQuery(url)
-                ?: throw IOException("Could not read Spotify track title. Make sure it is a public track link.")
-            onStatus("Searching audio: $query")
-            effectiveTarget = "ytsearch1:$query official audio"
+            onStatus("Resolving exact track match…")
+            val resolved = resolveSpotifyTarget(url)
+                ?: throw IOException("Could not resolve track metadata. Make sure it is a public track link.")
+            if (resolved.directUrl != null) {
+                onStatus("Matched track: ${resolved.displayLabel}")
+                effectiveTarget = resolved.directUrl
+            } else {
+                onStatus("Searching audio: ${resolved.displayLabel}")
+                effectiveTarget = "ytsearch1:${resolved.searchQuery} audio"
+            }
             effectivePreset = if (qualityPreset.isAudioOnly) qualityPreset else VideoQualityPreset.AUDIO_BEST_ORIGINAL
         } else {
             effectiveTarget = url
@@ -281,59 +286,56 @@ class SocialMediaEngine(private val context: Context) {
         )
     }
 
+    internal data class ResolvedTrackTarget(
+        val directUrl: String? = null,
+        val searchQuery: String? = null,
+        val displayLabel: String
+    )
+
     /**
-     * Resolves a public Spotify track URL into an "Artist - Title" query using
-     * OpenGraph page metadata or Spotify's public oEmbed endpoint.
+     * 3-stage exact track resolver:
+     * 1. Odesli/Songlink API (ISRC-matched direct YouTube Music / YouTube / SoundCloud URL).
+     * 2. Embed page __NEXT_DATA__ structured JSON (exact Artist + Track Title).
+     * 3. Canonical HTML page (<title> + order-independent OpenGraph meta tags).
      */
-    private fun resolveSpotifyTrackQuery(spotifyUrl: String): String? {
-        // 1. Try public Spotify track HTML page (<title> / og:title / og:description)
+    private fun resolveSpotifyTarget(rawUrl: String): ResolvedTrackTarget? {
+        val cleanUrl = cleanSpotifyTrackUrl(rawUrl)
+
+        // Stage 1: Exact cross-platform ISRC match via Odesli/Songlink public API
         runCatching {
-            val html = fetchUrlText(spotifyUrl)
-            if (!html.isNullOrBlank()) {
-                val ogTitle = Regex(
-                    """<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']""",
-                    RegexOption.IGNORE_CASE
-                ).find(html)?.groupValues?.getOrNull(1)?.let(::decodeHtmlEntities)
+            val encoded = URLEncoder.encode(cleanUrl, StandardCharsets.UTF_8.name())
+            val songLinkJson = fetchUrlText("https://api.song.link/v1-alpha.1/links?url=$encoded")
+            if (!songLinkJson.isNullOrBlank()) {
+                val parsed = parseSongLinkResponse(songLinkJson)
+                if (parsed != null) return parsed
+            }
+        }
 
-                val ogDesc = Regex(
-                    """<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']""",
-                    RegexOption.IGNORE_CASE
-                ).find(html)?.groupValues?.getOrNull(1)?.let(::decodeHtmlEntities)
-
-                if (!ogTitle.isNullOrBlank()) {
-                    // og:description is usually "Artist · Song · 2024" or "Listen to X on Spotify. Artist · Song · 2024"
-                    val artist = ogDesc
-                        ?.substringAfter("on Spotify.", ogDesc)
-                        ?.substringBefore("·")
-                        ?.trim()
-                        ?.takeIf { it.isNotBlank() && !it.equals("Spotify", ignoreCase = true) }
-                    return if (!artist.isNullOrBlank()) "$artist - $ogTitle" else ogTitle
-                }
-
-                val titleTag = Regex("""<title>([^<]+)</title>""", RegexOption.IGNORE_CASE)
-                    .find(html)?.groupValues?.getOrNull(1)?.let(::decodeHtmlEntities)
-                if (!titleTag.isNullOrBlank()) {
-                    val cleaned = titleTag
-                        .replace(Regex("""\s*\|\s*Spotify\s*$""", RegexOption.IGNORE_CASE), "")
-                        .replace(Regex("""\s*-\s*song and lyrics by\s*""", RegexOption.IGNORE_CASE), " - ")
-                        .replace(Regex("""\s*-\s*Single by\s*""", RegexOption.IGNORE_CASE), " - ")
-                        .trim()
-                    if (cleaned.isNotBlank() && !cleaned.equals("Spotify", ignoreCase = true)) {
-                        return cleaned
+        // Stage 2: Embed page structured __NEXT_DATA__ JSON (always includes exact artist + title)
+        val trackId = extractSpotifyTrackId(cleanUrl)
+        if (trackId != null) {
+            runCatching {
+                val embedHtml = fetchUrlText("https://open.spotify.com/embed/track/$trackId")
+                if (!embedHtml.isNullOrBlank()) {
+                    val query = parseEmbedNextDataQuery(embedHtml)
+                    if (!query.isNullOrBlank()) {
+                        return ResolvedTrackTarget(searchQuery = query, displayLabel = query)
                     }
                 }
             }
         }
 
-        // 2. Fallback to Spotify's official public oEmbed endpoint
+        // Stage 3: Public track page HTML (<title> and order-independent og:title / og:description)
         runCatching {
-            val encoded = URLEncoder.encode(spotifyUrl, StandardCharsets.UTF_8.name())
-            val jsonText = fetchUrlText("https://open.spotify.com/oembed?url=$encoded")
-            if (!jsonText.isNullOrBlank()) {
-                val title = JSONObject(jsonText).optString("title").trim()
-                if (title.isNotBlank()) return title
+            val html = fetchUrlText(cleanUrl)
+            if (!html.isNullOrBlank()) {
+                val query = parseTrackPageHtmlQuery(html)
+                if (!query.isNullOrBlank()) {
+                    return ResolvedTrackTarget(searchQuery = query, displayLabel = query)
+                }
             }
         }
+
         return null
     }
 
@@ -344,15 +346,23 @@ class SocialMediaEngine(private val context: Context) {
             readTimeout = 10_000
             setRequestProperty(
                 "User-Agent",
-                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
             )
+            setRequestProperty("Accept-Language", "en-US,en;q=0.9")
         }
         return try {
             if (conn.responseCode in 200..299) {
                 conn.inputStream.bufferedReader().use { reader ->
-                    val buf = CharArray(65536)
-                    val read = reader.read(buf)
-                    if (read > 0) String(buf, 0, read) else null
+                    val sb = StringBuilder()
+                    val buf = CharArray(8192)
+                    var total = 0
+                    while (total < 262_144) {
+                        val read = reader.read(buf)
+                        if (read <= 0) break
+                        sb.append(buf, 0, read)
+                        total += read
+                    }
+                    sb.toString().takeIf { it.isNotBlank() }
                 }
             } else {
                 null
@@ -361,15 +371,6 @@ class SocialMediaEngine(private val context: Context) {
             conn.disconnect()
         }
     }
-
-    private fun decodeHtmlEntities(raw: String): String = raw
-        .replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&#x27;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .trim()
 
     fun cancel(downloadId: Long) {
         runCatching {
@@ -382,6 +383,157 @@ class SocialMediaEngine(private val context: Context) {
     companion object {
         private const val KEY_LAST_UPDATE_MS = "last_ytdlp_update_ms"
         private const val UPDATE_INTERVAL_MS = 24L * 60L * 60L * 1000L // 24 hours
+
+        internal fun cleanSpotifyTrackUrl(rawUrl: String): String {
+            val id = extractSpotifyTrackId(rawUrl)
+            return if (id != null) "https://open.spotify.com/track/$id" else rawUrl.substringBefore('?')
+        }
+
+        internal fun extractSpotifyTrackId(url: String): String? {
+            return Regex("""/track/([A-Za-z0-9]{16,32})""").find(url)?.groupValues?.getOrNull(1)
+        }
+
+        internal fun parseSongLinkResponse(jsonText: String): ResolvedTrackTarget? {
+            val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
+            val links = root.optJSONObject("linksByPlatform")
+            val entities = root.optJSONObject("entitiesByUniqueId")
+
+            // Extract human-readable "Artist - Title" from entities
+            var label: String? = null
+            if (entities != null) {
+                val keys = entities.keys()
+                while (keys.hasNext()) {
+                    val entity = entities.optJSONObject(keys.next()) ?: continue
+                    val title = entity.optString("title").trim()
+                    val artist = entity.optString("artistName").trim()
+                    if (title.isNotBlank() && artist.isNotBlank()) {
+                        label = "$artist - $title"
+                        break
+                    }
+                }
+            }
+
+            // Prefer official YouTube Music -> YouTube -> SoundCloud direct URL
+            val directUrl = listOf("youtubeMusic", "youtube", "soundcloud")
+                .firstNotNullOfOrNull { platform ->
+                    links?.optJSONObject(platform)?.optString("url")?.takeIf { it.startsWith("http") }
+                }
+
+            if (directUrl != null) {
+                return ResolvedTrackTarget(
+                    directUrl = directUrl,
+                    searchQuery = label,
+                    displayLabel = label ?: "Matched audio"
+                )
+            }
+            if (!label.isNullOrBlank()) {
+                return ResolvedTrackTarget(
+                    directUrl = null,
+                    searchQuery = label,
+                    displayLabel = label
+                )
+            }
+            return null
+        }
+
+        internal fun parseEmbedNextDataQuery(embedHtml: String): String? {
+            val scriptMatch = Regex(
+                """<script[^>]+id=["']__NEXT_DATA__["'][^>]*>(.*?)</script>""",
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+            ).find(embedHtml)?.groupValues?.getOrNull(1) ?: return null
+
+            val root = runCatching { JSONObject(scriptMatch) }.getOrNull() ?: return null
+            val entity = root.optJSONObject("props")
+                ?.optJSONObject("pageProps")
+                ?.optJSONObject("state")
+                ?.optJSONObject("data")
+                ?.optJSONObject("entity")
+                ?: return null
+
+            val title = entity.optString("name").ifBlank { entity.optString("title") }.trim()
+            val artistsArr = entity.optJSONArray("artists")
+            val artists = buildList {
+                if (artistsArr != null) {
+                    for (i in 0 until artistsArr.length()) {
+                        val name = artistsArr.optJSONObject(i)?.optString("name")?.trim()
+                        if (!name.isNullOrBlank()) add(name)
+                    }
+                }
+            }
+            val artistStr = artists.joinToString(", ").ifBlank { entity.optString("subtitle").trim() }
+            return when {
+                title.isNotBlank() && artistStr.isNotBlank() -> "$artistStr - $title"
+                title.isNotBlank() -> title
+                else -> null
+            }
+        }
+
+        internal fun parseTrackPageHtmlQuery(html: String): String? {
+            // 1. Check <title> first because it reliably carries both track AND artist:
+            //    "Be Alright - song and lyrics by IVE | Spotify"
+            val titleTag = Regex("""<title[^>]*>([^<]+)</title>""", RegexOption.IGNORE_CASE)
+                .find(html)?.groupValues?.getOrNull(1)?.let(::decodeHtmlEntities)
+            if (!titleTag.isNullOrBlank()) {
+                val cleaned = titleTag
+                    .replace(Regex("""\s*\|\s*Spotify\s*$""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                val byMatch = Regex(
+                    """^(.+?)\s*-\s*(?:song and lyrics by|song by|Single by|EP by|Album by|by)\s+(.+)$""",
+                    RegexOption.IGNORE_CASE
+                ).find(cleaned)
+                if (byMatch != null) {
+                    val track = byMatch.groupValues[1].trim()
+                    val artist = byMatch.groupValues[2].trim()
+                    if (track.isNotBlank() && artist.isNotBlank()) {
+                        return "$artist - $track"
+                    }
+                }
+            }
+
+            // 2. Fallback to order-independent OpenGraph meta tags
+            val ogTitle = extractMetaContent(html, "og:title")
+            val ogDesc = extractMetaContent(html, "og:description")
+                ?: extractMetaContent(html, "music:musician_description")
+
+            if (!ogTitle.isNullOrBlank()) {
+                val artist = ogDesc
+                    ?.substringAfter("on Spotify.", ogDesc)
+                    ?.substringBefore("·")
+                    ?.substringBefore("•")
+                    ?.trim()
+                    ?.takeIf {
+                        it.isNotBlank() &&
+                            !it.equals("Spotify", ignoreCase = true) &&
+                            !it.equals(ogTitle, ignoreCase = true)
+                    }
+                return if (!artist.isNullOrBlank()) "$artist - $ogTitle" else ogTitle
+            }
+            return null
+        }
+
+        private fun extractMetaContent(html: String, key: String): String? {
+            val escaped = Regex.escape(key)
+            val patternA = Regex(
+                """<meta[^>]+(?:property|name)=["']$escaped["'][^>]+content=["']([^"']+)["']""",
+                RegexOption.IGNORE_CASE
+            )
+            val patternB = Regex(
+                """<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']$escaped["']""",
+                RegexOption.IGNORE_CASE
+            )
+            val raw = patternA.find(html)?.groupValues?.getOrNull(1)
+                ?: patternB.find(html)?.groupValues?.getOrNull(1)
+            return raw?.let(::decodeHtmlEntities)?.takeIf { it.isNotBlank() }
+        }
+
+        private fun decodeHtmlEntities(raw: String): String = raw
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&#x27;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .trim()
 
         fun extractReadableError(raw: String?): String {
             if (raw.isNullOrBlank()) return "Media extraction failed"

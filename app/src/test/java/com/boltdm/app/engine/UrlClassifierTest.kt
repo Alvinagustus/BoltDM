@@ -97,4 +97,29 @@ class UrlClassifierTest {
         assertTrue(UrlClassifier.isSpotifyUrl("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT"))
         assertTrue(!UrlClassifier.isAudioFirstUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
     }
+
+    @Test
+    fun resolvesArtistAndTitleFromTrackPageHtml() {
+        val dirtyUrl = "https://open.spotify.com/track/0OnWu3G0i9Kg4Mqha5QvvH?si=abc&utm_source=copy-link"
+        assertEquals("0OnWu3G0i9Kg4Mqha5QvvH", SocialMediaEngine.extractSpotifyTrackId(dirtyUrl))
+        assertEquals(
+            "https://open.spotify.com/track/0OnWu3G0i9Kg4Mqha5QvvH",
+            SocialMediaEngine.cleanSpotifyTrackUrl(dirtyUrl)
+        )
+
+        val htmlWithTitle = """
+            <html><head>
+            <title>Be Alright - song and lyrics by IVE | Spotify</title>
+            </head></html>
+        """.trimIndent()
+        assertEquals("IVE - Be Alright", SocialMediaEngine.parseTrackPageHtmlQuery(htmlWithTitle))
+
+        val htmlWithReversedMeta = """
+            <html><head>
+            <meta content="Be Alright" property="og:title"/>
+            <meta content="IVE · Song · 2025" property="og:description"/>
+            </head></html>
+        """.trimIndent()
+        assertEquals("IVE - Be Alright", SocialMediaEngine.parseTrackPageHtmlQuery(htmlWithReversedMeta))
+    }
 }
