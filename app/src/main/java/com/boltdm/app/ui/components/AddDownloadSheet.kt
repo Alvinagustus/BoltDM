@@ -68,7 +68,9 @@ fun AddDownloadSheet(
     var url by remember(initialUrl) { mutableStateOf(initialUrl) }
     var customName by remember { mutableStateOf("") }
     var threads by remember { mutableFloatStateOf(settings.defaultThreads.toFloat()) }
-    var mediaMode by remember { mutableIntStateOf(0) } // 0 = Video, 1 = Audio
+    var mediaMode by remember {
+        mutableIntStateOf(if (UrlClassifier.isAudioFirstUrl(initialUrl)) 1 else 0)
+    } // 0 = Video, 1 = Audio
     var selectedVideoQuality by remember {
         mutableStateOf(
             if (settings.defaultQuality == VideoQualityPreset.AUDIO_ONLY) VideoQualityPreset.BEST
@@ -77,8 +79,13 @@ fun AddDownloadSheet(
     }
 
     val isValid = UrlClassifier.isValidHttpUrl(url)
+    val isAudioFirst = isValid && UrlClassifier.isAudioFirstUrl(url)
     val detectedSource = if (isValid) UrlClassifier.classifySource(url) else null
     val isMediaSite = detectedSource == DownloadSourceType.SOCIAL_MEDIA || detectedSource == DownloadSourceType.HLS
+
+    androidx.compose.runtime.LaunchedEffect(isAudioFirst) {
+        if (isAudioFirst) mediaMode = 1
+    }
 
     val videoPresets = listOf(
         VideoQualityPreset.BEST to "Highest resolution · MP4",
@@ -203,12 +210,12 @@ fun AddDownloadSheet(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Best Audio (MP3 320k)",
+                                    text = "Best Audio (MP3 320k · Cover Art & ID3 Tags)",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    text = "Extracted via FFmpeg · Saves directly to Music",
+                                    text = "YouTube Music, SoundCloud, Spotify, Bandcamp & more · Saves to Music",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

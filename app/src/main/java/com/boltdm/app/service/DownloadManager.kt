@@ -77,9 +77,14 @@ class DownloadManager(
                 }
             }
 
-        val category = categoryOverride ?: UrlClassifier.classifyCategory(initialFileName, null, sourceType)
+        val isAudioFirst = UrlClassifier.isAudioFirstUrl(url)
+        val quality = qualityPreset ?: if (isAudioFirst) VideoQualityPreset.AUDIO_ONLY else settings.defaultQuality
+        val category = categoryOverride ?: if (isAudioFirst || quality == VideoQualityPreset.AUDIO_ONLY) {
+            DownloadCategory.AUDIO
+        } else {
+            UrlClassifier.classifyCategory(initialFileName, null, sourceType)
+        }
         val threads = (threadCount ?: settings.defaultThreads).coerceIn(1, 16)
-        val quality = qualityPreset ?: settings.defaultQuality
 
         val workFile = File(stagingDir(), "dl_${System.currentTimeMillis()}_$initialFileName")
 

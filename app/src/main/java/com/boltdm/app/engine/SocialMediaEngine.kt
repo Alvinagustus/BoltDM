@@ -10,8 +10,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 
 data class SocialDownloadResult(
     val outputFile: File,
@@ -21,16 +26,20 @@ data class SocialDownloadResult(
 private data class YtStrategy(
     val label: String,
     val extractorArgs: String? = null,
-    val formatOverride: String? = null
+    val formatOverride: String? = null,
+    val embedThumbnail: Boolean = true
 )
 
 /**
- * Wrapper around youtubedl-android (yt-dlp + bundled FFmpeg) for YouTube, ok.ru, TikTok,
- * Instagram, X/Twitter, Facebook, Vimeo, Reddit, and 1000+ other sites.
+ * Wrapper around youtubedl-android (yt-dlp + bundled FFmpeg) for YouTube, YouTube Music,
+ * SoundCloud, Spotify (track resolution), Bandcamp, Mixcloud, ok.ru, TikTok, Instagram,
+ * X/Twitter, Facebook, Vimeo, Reddit, and 1000+ other sites.
  *
  * Features:
- * - Auto-updates bundled yt-dlp on first use (and every 24h) so YouTube extractors stay current.
- * - Multi-strategy YouTube player_client fallback chain (default -> android_vr -> android/tv -> progressive mp4).
+ * - Auto-updates bundled yt-dlp on first use (and every 24h) so extractors stay current.
+ * - Resolves public Spotify track links via oEmbed/OpenGraph metadata and downloads matching audio.
+ * - Embeds ID3 metadata & cover art thumbnails into downloaded MP3 tracks.
+ * - Multi-strategy YouTube player_client fallback chain (default -> android_vr -> android/tv -> progressive).
  * - Clean error extraction that filters out WARNING noise.
  */
 class SocialMediaEngine(private val context: Context) {
@@ -71,7 +80,7 @@ class SocialMediaEngine(private val context: Context) {
             val recheck = prefs.getLong(KEY_LAST_UPDATE_MS, 0L)
             if (System.currentTimeMillis() - recheck < UPDATE_INTERVAL_MS) return
 
-            onStatus("Updating video extractor (first-time setup)…")
+            onStatus("Updating media extractor (first-time setup)…")
             withContext(Dispatchers.IO) {
                 val updated = runCatching {
                     YoutubeDL.getInstance().updateYoutubeDL(context, YoutubeDL.UpdateChannel._NIGHTLY)
@@ -112,37 +121,58 @@ class SocialMediaEngine(private val context: Context) {
         ensureUpToDate(onStatus)
         workDir.mkdirs()
 
-        val strategies = if (UrlClassifier.isYouTubeUrl(url)) {
+        // Spotify public track link -> resolve Artist + Title and fetch matching audio stream
+        val effectiveTarget: String
+        val effectivePreset: VideoQualityPreset
+        if (UrlClassifier.isSpotifyUrl(url)) {
+            onStatus("Resolving Spotify track metadata…")
+            val query = resolveSpotifyTrackQuery(url)
+                ?: throw IOException("Could not read Spotify track title. Make sure it is a public track link.")
+            onStatus("Searching audio: $query")
+            effectiveTarget = "ytsearch1:$query official audio"
+            effectivePreset = VideoQualityPreset.AUDIO_ONLY
+        } else {
+            effectiveTarget = url
+            effectivePreset = qualityPreset
+        }
+
+        val isYouTubeLike = UrlClassifier.isYouTubeUrl(effectiveTarget) || effectiveTarget.startsWith("ytsearch1:")
+
+        val strategies = if (isYouTubeLike) {
             listOf(
-                YtStrategy(label = "YouTube default"),
+                YtStrategy(label = "YouTube default", embedThumbnail = true),
                 YtStrategy(
                     label = "YouTube Android VR",
-                    extractorArgs = "youtube:player_client=android_vr"
+                    extractorArgs = "youtube:player_client=android_vr",
+                    embedThumbnail = true
                 ),
                 YtStrategy(
                     label = "YouTube Android/TV",
-                    extractorArgs = "youtube:player_client=android,tv_simply,web"
+                    extractorArgs = "youtube:player_client=android,tv_simply,web",
+                    embedThumbnail = false
                 ),
                 YtStrategy(
-                    label = "YouTube compatible MP4",
+                    label = "YouTube compatible fallback",
                     extractorArgs = "youtube:player_client=android_vr,android,web",
-                    formatOverride = if (qualityPreset == VideoQualityPreset.AUDIO_ONLY) {
+                    formatOverride = if (effectivePreset == VideoQualityPreset.AUDIO_ONLY) {
                         "bestaudio/best"
                     } else {
                         "best[ext=mp4]/18/best"
-                    }
+                    },
+                    embedThumbnail = false
                 )
             )
         } else {
             listOf(
-                YtStrategy(label = "Default"),
+                YtStrategy(label = "Default", embedThumbnail = true),
                 YtStrategy(
                     label = "Fallback best format",
-                    formatOverride = if (qualityPreset == VideoQualityPreset.AUDIO_ONLY) {
+                    formatOverride = if (effectivePreset == VideoQualityPreset.AUDIO_ONLY) {
                         "bestaudio/best"
                     } else {
                         "best"
-                    }
+                    },
+                    embedThumbnail = false
                 )
             )
         }
@@ -156,9 +186,9 @@ class SocialMediaEngine(private val context: Context) {
                 }
                 return@withContext executeOnce(
                     downloadId = downloadId,
-                    url = url,
+                    target = effectiveTarget,
                     workDir = workDir,
-                    qualityPreset = qualityPreset,
+                    qualityPreset = effectivePreset,
                     threadCount = threadCount,
                     strategy = strategy,
                     onProgress = onProgress
@@ -182,7 +212,7 @@ class SocialMediaEngine(private val context: Context) {
 
     private fun executeOnce(
         downloadId: Long,
-        url: String,
+        target: String,
         workDir: File,
         qualityPreset: VideoQualityPreset,
         threadCount: Int,
@@ -192,7 +222,7 @@ class SocialMediaEngine(private val context: Context) {
         val processId = processIdFor(downloadId)
         val formatSpec = strategy.formatOverride ?: qualityPreset.ytDlpFormat
 
-        val request = YoutubeDLRequest(url).apply {
+        val request = YoutubeDLRequest(target).apply {
             addOption("--no-mtime")
             addOption("--no-warnings")
             addOption("--continue")
@@ -208,6 +238,10 @@ class SocialMediaEngine(private val context: Context) {
                 addOption("-x")
                 addOption("--audio-format", "mp3")
                 addOption("--audio-quality", "0")
+                addOption("--embed-metadata")
+                if (strategy.embedThumbnail) {
+                    addOption("--embed-thumbnail")
+                }
             } else {
                 addOption("--merge-output-format", "mp4")
             }
@@ -228,16 +262,109 @@ class SocialMediaEngine(private val context: Context) {
                 it.isFile &&
                     !it.name.endsWith(".part") &&
                     !it.name.endsWith(".ytdl") &&
-                    !it.name.endsWith(".temp")
+                    !it.name.endsWith(".temp") &&
+                    !it.name.endsWith(".webp") &&
+                    !it.name.endsWith(".jpg") &&
+                    !it.name.endsWith(".png")
             }
             ?.maxByOrNull { it.lastModified() }
-            ?: throw IOException("yt-dlp finished but no output file was produced")
+            ?: throw IOException("Extractor finished but no output file was produced")
 
         return SocialDownloadResult(
             outputFile = resultFile,
             title = resultFile.name
         )
     }
+
+    /**
+     * Resolves a public Spotify track URL into an "Artist - Title" query using
+     * OpenGraph page metadata or Spotify's public oEmbed endpoint.
+     */
+    private fun resolveSpotifyTrackQuery(spotifyUrl: String): String? {
+        // 1. Try public Spotify track HTML page (<title> / og:title / og:description)
+        runCatching {
+            val html = fetchUrlText(spotifyUrl)
+            if (!html.isNullOrBlank()) {
+                val ogTitle = Regex(
+                    """<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']""",
+                    RegexOption.IGNORE_CASE
+                ).find(html)?.groupValues?.getOrNull(1)?.let(::decodeHtmlEntities)
+
+                val ogDesc = Regex(
+                    """<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']""",
+                    RegexOption.IGNORE_CASE
+                ).find(html)?.groupValues?.getOrNull(1)?.let(::decodeHtmlEntities)
+
+                if (!ogTitle.isNullOrBlank()) {
+                    // og:description is usually "Artist · Song · 2024" or "Listen to X on Spotify. Artist · Song · 2024"
+                    val artist = ogDesc
+                        ?.substringAfter("on Spotify.", ogDesc)
+                        ?.substringBefore("·")
+                        ?.trim()
+                        ?.takeIf { it.isNotBlank() && !it.equals("Spotify", ignoreCase = true) }
+                    return if (!artist.isNullOrBlank()) "$artist - $ogTitle" else ogTitle
+                }
+
+                val titleTag = Regex("""<title>([^<]+)</title>""", RegexOption.IGNORE_CASE)
+                    .find(html)?.groupValues?.getOrNull(1)?.let(::decodeHtmlEntities)
+                if (!titleTag.isNullOrBlank()) {
+                    val cleaned = titleTag
+                        .replace(Regex("""\s*\|\s*Spotify\s*$""", RegexOption.IGNORE_CASE), "")
+                        .replace(Regex("""\s*-\s*song and lyrics by\s*""", RegexOption.IGNORE_CASE), " - ")
+                        .replace(Regex("""\s*-\s*Single by\s*""", RegexOption.IGNORE_CASE), " - ")
+                        .trim()
+                    if (cleaned.isNotBlank() && !cleaned.equals("Spotify", ignoreCase = true)) {
+                        return cleaned
+                    }
+                }
+            }
+        }
+
+        // 2. Fallback to Spotify's official public oEmbed endpoint
+        runCatching {
+            val encoded = URLEncoder.encode(spotifyUrl, StandardCharsets.UTF_8.name())
+            val jsonText = fetchUrlText("https://open.spotify.com/oembed?url=$encoded")
+            if (!jsonText.isNullOrBlank()) {
+                val title = JSONObject(jsonText).optString("title").trim()
+                if (title.isNotBlank()) return title
+            }
+        }
+        return null
+    }
+
+    private fun fetchUrlText(urlStr: String): String? {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = true
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            )
+        }
+        return try {
+            if (conn.responseCode in 200..299) {
+                conn.inputStream.bufferedReader().use { reader ->
+                    val buf = CharArray(65536)
+                    val read = reader.read(buf)
+                    if (read > 0) String(buf, 0, read) else null
+                }
+            } else {
+                null
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun decodeHtmlEntities(raw: String): String = raw
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .trim()
 
     fun cancel(downloadId: Long) {
         runCatching {
@@ -252,7 +379,7 @@ class SocialMediaEngine(private val context: Context) {
         private const val UPDATE_INTERVAL_MS = 24L * 60L * 60L * 1000L // 24 hours
 
         fun extractReadableError(raw: String?): String {
-            if (raw.isNullOrBlank()) return "Video extraction failed"
+            if (raw.isNullOrBlank()) return "Media extraction failed"
             val lines = raw.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
             val errorLine = lines.lastOrNull { it.startsWith("ERROR:", ignoreCase = true) }
             if (errorLine != null) {

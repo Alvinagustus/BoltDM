@@ -1,7 +1,15 @@
 package com.boltdm.app.ui.player
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.database.ContentObserver
 import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -64,6 +72,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -141,6 +150,53 @@ fun NowPlayingSheet(
     var volumeFrac by remember {
         mutableFloatStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol.toFloat())
     }
+    var isDraggingVolume by remember { mutableStateOf(false) }
+
+    // Sync slider immediately when the user presses physical phone volume buttons
+    DisposableEffect(context, audioManager, maxVol) {
+        fun syncSystemVolume() {
+            if (!isDraggingVolume) {
+                val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                volumeFrac = (cur.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
+            }
+        }
+        val volumeReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                syncSystemVolume()
+            }
+        }
+        val contentObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                syncSystemVolume()
+            }
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                volumeReceiver,
+                IntentFilter("android.media.VOLUME_CHANGED_ACTION"),
+                ContextCompat.RECEIVER_EXPORTED
+            )
+        }
+        runCatching {
+            context.contentResolver.registerContentObserver(
+                Settings.System.CONTENT_URI,
+                true,
+                contentObserver
+            )
+        }
+        syncSystemVolume()
+        onDispose {
+            runCatching { context.unregisterReceiver(volumeReceiver) }
+            runCatching { context.contentResolver.unregisterContentObserver(contentObserver) }
+        }
+    }
+
+    val animatedVolumeFrac by animateFloatAsState(
+        targetValue = volumeFrac,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 520f),
+        label = "volume_sync"
+    )
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var sleepMinutes by remember { mutableIntStateOf(0) }
@@ -548,14 +604,18 @@ fun NowPlayingSheet(
                         modifier = Modifier.size(18.dp)
                     )
                     Slider(
-                        value = volumeFrac,
+                        value = if (isDraggingVolume) volumeFrac else animatedVolumeFrac,
                         onValueChange = { next ->
+                            isDraggingVolume = true
                             volumeFrac = next
                             audioManager.setStreamVolume(
                                 AudioManager.STREAM_MUSIC,
                                 (next * maxVol).roundToInt(),
                                 0
                             )
+                        },
+                        onValueChangeFinished = {
+                            isDraggingVolume = false
                         },
                         valueRange = 0f..1f,
                         colors = SliderDefaults.colors(

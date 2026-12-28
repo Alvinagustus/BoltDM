@@ -538,9 +538,14 @@ fun BoltDmScreen(
             }
             VideoPlayerOverlay(
                 playbackController = playbackController,
+                equalizerEngine = playbackController.equalizerEngine,
                 state = playbackState,
                 isInPipMode = isInPipMode,
                 onEnterPipNow = onEnterPipNow,
+                onSwitchToAudio = {
+                    playbackController.closeVideoOverlay(pausePlayback = false)
+                    showNowPlayingSheet = true
+                },
                 onClose = { playbackController.closeVideoOverlay(pausePlayback = true) }
             )
         }

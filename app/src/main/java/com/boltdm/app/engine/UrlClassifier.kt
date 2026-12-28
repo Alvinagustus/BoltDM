@@ -24,7 +24,10 @@ object UrlClassifier {
         "reddit.com", "www.reddit.com", "v.redd.it", "old.reddit.com",
         "twitch.tv", "www.twitch.tv", "clips.twitch.tv",
         "dailymotion.com", "www.dailymotion.com", "dai.ly",
-        "soundcloud.com", "www.soundcloud.com", "on.soundcloud.com",
+        "soundcloud.com", "www.soundcloud.com", "m.soundcloud.com", "on.soundcloud.com",
+        "open.spotify.com", "spotify.com", "spotify.link",
+        "audiomack.com", "www.audiomack.com",
+        "deezer.com", "www.deezer.com", "deezer.page.link",
         "bilibili.com", "www.bilibili.com", "b23.tv",
         "pinterest.com", "www.pinterest.com", "pin.it",
         "threads.net", "www.threads.net",
@@ -39,6 +42,16 @@ object UrlClassifier {
         "douyin.com", "www.douyin.com", "v.douyin.com",
         "weibo.com", "www.weibo.com",
         "ted.com", "www.ted.com"
+    )
+
+    private val AUDIO_FIRST_HOSTS = setOf(
+        "music.youtube.com",
+        "soundcloud.com", "www.soundcloud.com", "m.soundcloud.com", "on.soundcloud.com",
+        "open.spotify.com", "spotify.com", "spotify.link",
+        "bandcamp.com",
+        "mixcloud.com", "www.mixcloud.com",
+        "audiomack.com", "www.audiomack.com",
+        "deezer.com", "www.deezer.com", "deezer.page.link"
     )
 
     private val VIDEO_PAGE_PATH_SEGMENTS = listOf(
@@ -86,6 +99,19 @@ object UrlClassifier {
         return host == "youtu.be" ||
             host == "youtube.com" ||
             host.endsWith(".youtube.com")
+    }
+
+    fun isSpotifyUrl(url: String): Boolean {
+        val host = runCatching { URI(url.trim()).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+        return host == "open.spotify.com" ||
+            host == "spotify.com" ||
+            host == "spotify.link" ||
+            host.endsWith(".spotify.com")
+    }
+
+    fun isAudioFirstUrl(url: String): Boolean {
+        val host = runCatching { URI(url.trim()).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+        return host in AUDIO_FIRST_HOSTS || host.endsWith(".bandcamp.com")
     }
 
     fun isHtmlContentType(contentType: String?): Boolean {

@@ -81,4 +81,20 @@ class UrlClassifierTest {
         assertEquals(DownloadCategory.AUDIO, UrlClassifier.classifyCategory("track.flac"))
         assertTrue(UrlClassifier.formatBytes(1024L * 1024L).contains("1.00 MB"))
     }
+
+    @Test
+    fun classifiesMusicPlatformsAsAudioFirst() {
+        val musicUrls = listOf(
+            "https://soundcloud.com/artist/track-name",
+            "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT",
+            "https://artist.bandcamp.com/track/song"
+        )
+        for (url in musicUrls) {
+            assertEquals(DownloadSourceType.SOCIAL_MEDIA, UrlClassifier.classifySource(url))
+            assertTrue("Expected audio-first for $url", UrlClassifier.isAudioFirstUrl(url))
+        }
+        assertTrue(UrlClassifier.isSpotifyUrl("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT"))
+        assertTrue(!UrlClassifier.isAudioFirstUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+    }
 }
