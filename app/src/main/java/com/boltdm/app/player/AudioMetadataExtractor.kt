@@ -11,6 +11,8 @@ import android.net.Uri
 import android.util.LruCache
 import com.boltdm.app.data.db.DownloadEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -40,11 +42,12 @@ data class AudioTrackMetadata(
 
 /**
  * Extracts real embedded audio tags (Title, Artist, Album, Duration, Bitrate, Sample Rate,
- * Codec, and Embedded Cover Art) with an in-memory LRU cache and dominant-color sampler.
+ * Codec, and Embedded Cover Art) with an in-memory LRU cache, bounded concurrency, and dominant-color sampler.
  */
 class AudioMetadataExtractor(private val context: Context) {
 
-    private val cache = object : LruCache<String, AudioTrackMetadata>(80) {}
+    private val cache = object : LruCache<String, AudioTrackMetadata>(64) {}
+    private val extractSemaphore = Semaphore(3)
 
     fun getCached(entity: DownloadEntity): AudioTrackMetadata? {
         val key = entity.publishedUri ?: entity.savePath
@@ -56,8 +59,10 @@ class AudioMetadataExtractor(private val context: Context) {
         cache.get(key)?.let { return it }
 
         return withContext(Dispatchers.IO) {
-            val fallbackTitle = entity.fileName.substringBeforeLast('.').ifBlank { entity.fileName }
-            val fallbackExt = entity.fileName.substringAfterLast('.', "AUDIO").uppercase(Locale.US)
+            extractSemaphore.withPermit {
+                cache.get(key)?.let { return@withPermit it }
+                val fallbackTitle = entity.fileName.substringBeforeLast('.').ifBlank { entity.fileName }
+                val fallbackExt = entity.fileName.substringAfterLast('.', "AUDIO").uppercase(Locale.US)
 
             var title: String? = null
             var artist: String? = null
@@ -143,6 +148,7 @@ class AudioMetadataExtractor(private val context: Context) {
             )
             cache.put(key, meta)
             meta
+            }
         }
     }
 

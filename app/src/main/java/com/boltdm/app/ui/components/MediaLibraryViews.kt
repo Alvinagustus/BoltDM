@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -115,14 +116,14 @@ fun LibraryTabContent(
             end = 16.dp,
             top = 4.dp,
             bottom = bottomPadding.dp
-        ),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        )
     ) {
         // Apple Search Field (.search-field)
-        item {
+        item(key = "search_bar") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(bottom = 12.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color(0x1F767680))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -163,19 +164,22 @@ fun LibraryTabContent(
         }
 
         // Apple 3-Segment Control (.app-seg)
-        item {
-            AppleSegmentedControl(
-                options = listOf("All", "Video", "Music"),
-                selectedIndex = segmentIndex,
-                onSelect = { segmentIndex = it }
-            )
+        item(key = "media_segments") {
+            Box(modifier = Modifier.padding(bottom = 12.dp)) {
+                AppleSegmentedControl(
+                    options = listOf("All", "Video", "Music"),
+                    selectedIndex = segmentIndex,
+                    onSelect = { segmentIndex = it }
+                )
+            }
         }
 
         // Device Folder Picker & Filter Row
-        item {
+        item(key = "folder_chips") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(bottom = 12.dp)
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -234,9 +238,9 @@ fun LibraryTabContent(
             }
         }
 
-        // Inset Grouped Media List
+        // Virtualized Inset Grouped Media List (only composes visible rows on screen)
         if (combined.isEmpty()) {
-            item {
+            item(key = "empty_state") {
                 AppleEmptyState(
                     icon = if (segmentIndex == 2) Icons.Rounded.MusicNote else Icons.Rounded.VideoLibrary,
                     accent = MaterialTheme.colorScheme.primary,
@@ -247,31 +251,49 @@ fun LibraryTabContent(
                 )
             }
         } else {
-            item {
-                AppleInsetGroup {
-                    combined.forEachIndexed { index, item ->
-                        val isVideo = item.category == DownloadCategory.VIDEO
-                        val isCurrent = item.id == currentlyPlayingId
-                        LibraryMediaRow(
-                            item = item,
-                            isVideo = isVideo,
-                            isCurrent = isCurrent,
-                            isPlayingNow = isPlayingNow,
-                            localMediaRepository = localMediaRepository,
-                            audioMetadataExtractor = audioMetadataExtractor,
-                            onClick = {
-                                val playlist = if (isVideo) videos else tracks
-                                onPlayItem(item, playlist.ifEmpty { listOf(item) })
-                            },
-                            onLongClick = { onLongPressItem(item) }
+            itemsIndexed(
+                items = combined,
+                key = { _, item -> item.id }
+            ) { index, item ->
+                val isVideo = item.category == DownloadCategory.VIDEO
+                val isCurrent = item.id == currentlyPlayingId
+                val topRadius = if (index == 0) 14.dp else 0.dp
+                val bottomRadius = if (index == combined.lastIndex) 14.dp else 0.dp
+                val shape = RoundedCornerShape(
+                    topStart = topRadius,
+                    topEnd = topRadius,
+                    bottomStart = bottomRadius,
+                    bottomEnd = bottomRadius
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            top = if (index == 0) 0.dp else 0.dp,
+                            bottom = if (index == combined.lastIndex) 4.dp else 0.dp
                         )
-                        if (index < combined.lastIndex) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(start = if (isVideo) 88.dp else 72.dp),
-                                thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.outline
-                            )
-                        }
+                        .clip(shape)
+                        .background(MaterialTheme.colorScheme.surface)
+                ) {
+                    LibraryMediaRow(
+                        item = item,
+                        isVideo = isVideo,
+                        isCurrent = isCurrent,
+                        isPlayingNow = isPlayingNow,
+                        localMediaRepository = localMediaRepository,
+                        audioMetadataExtractor = audioMetadataExtractor,
+                        onClick = {
+                            val playlist = if (isVideo) videos else tracks
+                            onPlayItem(item, playlist.ifEmpty { listOf(item) })
+                        },
+                        onLongClick = { onLongPressItem(item) }
+                    )
+                    if (index < combined.lastIndex) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = if (isVideo) 88.dp else 72.dp),
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outline
+                        )
                     }
                 }
             }
@@ -290,20 +312,29 @@ private fun LibraryMediaRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
-    var thumbnail by remember(item.id) { mutableStateOf<Bitmap?>(null) }
+    var thumbnail by remember(item.id) {
+        mutableStateOf(if (isVideo) localMediaRepository.getCachedThumbnail(item) else null)
+    }
     var audioMeta by remember(item.id) {
         mutableStateOf(if (!isVideo) audioMetadataExtractor.getCached(item) else null)
     }
 
     if (isVideo) {
         LaunchedEffect(item.id, item.publishedUri, item.savePath) {
-            thumbnail = localMediaRepository.loadVideoThumbnail(item)
+            if (thumbnail == null) {
+                thumbnail = localMediaRepository.loadVideoThumbnail(item)
+            }
         }
     } else {
         LaunchedEffect(item.id, item.publishedUri, item.savePath) {
-            audioMeta = audioMetadataExtractor.extract(item)
+            if (audioMeta == null) {
+                audioMeta = audioMetadataExtractor.extract(item)
+            }
         }
     }
+
+    val vidImageBitmap = remember(thumbnail) { thumbnail?.asImageBitmap() }
+    val artImageBitmap = remember(audioMeta?.artwork) { audioMeta?.artwork?.asImageBitmap() }
 
     Row(
         modifier = Modifier
@@ -329,12 +360,10 @@ private fun LibraryMediaRow(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            val vidBmp = thumbnail
-            val artBmp = audioMeta?.artwork
             when {
-                isVideo && vidBmp != null -> {
+                isVideo && vidImageBitmap != null -> {
                     Image(
-                        bitmap = vidBmp.asImageBitmap(),
+                        bitmap = vidImageBitmap,
                         contentDescription = item.fileName,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -349,9 +378,9 @@ private fun LibraryMediaRow(
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
                     }
                 }
-                !isVideo && artBmp != null -> {
+                !isVideo && artImageBitmap != null -> {
                     Image(
-                        bitmap = artBmp.asImageBitmap(),
+                        bitmap = artImageBitmap,
                         contentDescription = audioMeta?.title ?: item.fileName,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

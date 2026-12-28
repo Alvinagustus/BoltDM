@@ -2,13 +2,17 @@ package com.boltdm.app.player
 
 import android.content.Context
 import android.net.Uri
+import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import com.boltdm.app.data.db.DownloadEntity
 import com.boltdm.app.data.model.DownloadCategory
 import kotlinx.coroutines.CoroutineScope
@@ -29,6 +33,12 @@ enum class PlaybackRepeatMode {
     OFF, ALL, ONE
 }
 
+enum class VideoDecoderMode(val badge: String, val title: String, val description: String) {
+    HW_PLUS("HW+", "HW+ (Hybrid)", "Hardware accelerated with automatic software fallback"),
+    HW("HW", "HW (Hardware)", "Pure hardware codec — lowest battery & smoothest 4K"),
+    SW("SW", "SW (Software)", "Software video decoding — fixes glitches or unsupported HW profiles")
+}
+
 data class PlaybackState(
     val currentItem: DownloadEntity? = null,
     val currentMetadata: AudioTrackMetadata? = null,
@@ -39,6 +49,8 @@ data class PlaybackState(
     val isVideo: Boolean = false,
     val isVideoFullscreenOpen: Boolean = false,
     val pipEnabled: Boolean = false,
+    val decoderMode: VideoDecoderMode = VideoDecoderMode.HW_PLUS,
+    val playerRevision: Int = 0,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val playbackSpeed: Float = 1.0f,
@@ -52,92 +64,236 @@ data class PlaybackState(
 
 /**
  * Shared ExoPlayer (AndroidX Media3) controller supporting both built-in Video playback
+ * (with live HW / HW+ / SW decoder switching and per-video resume position memory)
  * and persistent background Music playback with metadata extraction, hardware Equalizer,
  * and lock-screen notification controls.
  */
+@OptIn(UnstableApi::class)
 class MediaPlaybackController(context: Context) {
 
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var progressJob: Job? = null
 
+    private val prefs = appContext.getSharedPreferences("boltdm_player_prefs", Context.MODE_PRIVATE)
+    private val positionPrefs = appContext.getSharedPreferences("boltdm_playback_positions", Context.MODE_PRIVATE)
+
     val metadataExtractor = AudioMetadataExtractor(appContext)
     val equalizerEngine = AudioEqualizerEngine()
 
-    val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext)
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                .build(),
-            /* handleAudioFocus = */ true
-        )
-        .setHandleAudioBecomingNoisy(true)
-        .build()
+    private val initialDecoderMode: VideoDecoderMode = prefs.getString(KEY_DECODER_MODE, null)
+        ?.let { runCatching { VideoDecoderMode.valueOf(it) }.getOrNull() }
+        ?: VideoDecoderMode.HW_PLUS
 
-    private val _state = MutableStateFlow(PlaybackState())
+    private val _state = MutableStateFlow(PlaybackState(decoderMode = initialDecoderMode))
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
 
-    init {
-        exoPlayer.addListener(object : Player.Listener {
-            override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                equalizerEngine.attachToSession(audioSessionId)
-            }
+    var exoPlayer: ExoPlayer = buildExoPlayer(initialDecoderMode)
+        private set
 
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                _state.update { it.copy(isPlaying = isPlaying) }
-                if (isPlaying) {
-                    if (exoPlayer.audioSessionId > 0) {
-                        equalizerEngine.attachToSession(exoPlayer.audioSessionId)
-                    }
-                    startProgressTicker()
-                } else {
-                    stopProgressTicker()
-                }
-            }
+    private var lastPositionSaveMs = 0L
 
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY && exoPlayer.audioSessionId > 0) {
+    private val playerListener = object : Player.Listener {
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            equalizerEngine.attachToSession(audioSessionId)
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _state.update { it.copy(isPlaying = isPlaying) }
+            if (isPlaying) {
+                if (exoPlayer.audioSessionId > 0) {
                     equalizerEngine.attachToSession(exoPlayer.audioSessionId)
                 }
-                _state.update {
-                    it.copy(
-                        isBuffering = playbackState == Player.STATE_BUFFERING,
-                        durationMs = exoPlayer.duration.coerceAtLeast(0L),
-                        positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                    )
-                }
+                startProgressTicker()
+            } else {
+                saveCurrentVideoPosition()
+                stopProgressTicker()
             }
+        }
 
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                val index = exoPlayer.currentMediaItemIndex
-                val nextItem = _state.value.queue.getOrNull(index)
-                _state.update { s ->
-                    s.copy(
-                        currentIndex = index,
-                        currentItem = nextItem ?: s.currentItem,
-                        currentMetadata = nextItem?.let { metadataExtractor.getCached(it) },
-                        isVideo = nextItem?.let { isVideoFile(it) } ?: s.isVideo,
-                        positionMs = 0L,
-                        durationMs = exoPlayer.duration.coerceAtLeast(0L),
-                        errorMessage = null
-                    )
-                }
-                if (nextItem != null && !isVideoFile(nextItem)) {
-                    loadMetadataFor(nextItem)
-                }
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_READY && exoPlayer.audioSessionId > 0) {
+                equalizerEngine.attachToSession(exoPlayer.audioSessionId)
             }
+            if (playbackState == Player.STATE_ENDED) {
+                clearSavedVideoPosition(_state.value.currentItem)
+            }
+            _state.update {
+                it.copy(
+                    isBuffering = playbackState == Player.STATE_BUFFERING,
+                    durationMs = exoPlayer.duration.coerceAtLeast(0L),
+                    positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                )
+            }
+        }
 
-            override fun onPlayerError(error: PlaybackException) {
-                _state.update {
-                    it.copy(
-                        isPlaying = false,
-                        isBuffering = false,
-                        errorMessage = error.localizedMessage ?: "Unable to play this media file"
-                    )
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            saveCurrentVideoPosition()
+            val index = exoPlayer.currentMediaItemIndex
+            val nextItem = _state.value.queue.getOrNull(index)
+            _state.update { s ->
+                s.copy(
+                    currentIndex = index,
+                    currentItem = nextItem ?: s.currentItem,
+                    currentMetadata = nextItem?.let { metadataExtractor.getCached(it) },
+                    isVideo = nextItem?.let { isVideoFile(it) } ?: s.isVideo,
+                    positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+                    durationMs = exoPlayer.duration.coerceAtLeast(0L),
+                    errorMessage = null
+                )
+            }
+            if (nextItem != null && !isVideoFile(nextItem)) {
+                loadMetadataFor(nextItem)
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            _state.update {
+                it.copy(
+                    isPlaying = false,
+                    isBuffering = false,
+                    errorMessage = error.localizedMessage ?: "Unable to play this media file"
+                )
+            }
+        }
+    }
+
+    init {
+        exoPlayer.addListener(playerListener)
+    }
+
+    private fun buildExoPlayer(mode: VideoDecoderMode): ExoPlayer {
+        val renderersFactory = DefaultRenderersFactory(appContext).apply {
+            setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+            when (mode) {
+                VideoDecoderMode.HW -> {
+                    setEnableDecoderFallback(false)
+                    setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+                        val all = MediaCodecSelector.DEFAULT.getDecoderInfos(
+                            mimeType,
+                            requiresSecureDecoder,
+                            requiresTunnelingDecoder
+                        )
+                        if (mimeType.startsWith("video/")) {
+                            val hw = all.filter { it.hardwareAccelerated }
+                            hw.ifEmpty { all }
+                        } else {
+                            all
+                        }
+                    }
+                }
+                VideoDecoderMode.HW_PLUS -> {
+                    setEnableDecoderFallback(true)
+                }
+                VideoDecoderMode.SW -> {
+                    setEnableDecoderFallback(true)
+                    setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+                        val all = MediaCodecSelector.DEFAULT.getDecoderInfos(
+                            mimeType,
+                            requiresSecureDecoder,
+                            requiresTunnelingDecoder
+                        )
+                        if (mimeType.startsWith("video/")) {
+                            val sw = all.filter { it.softwareOnly }
+                            sw.ifEmpty { all }
+                        } else {
+                            all
+                        }
+                    }
                 }
             }
-        })
+        }
+
+        return ExoPlayer.Builder(appContext, renderersFactory)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                /* handleAudioFocus = */ true
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+    }
+
+    /**
+     * Hot-switches the active ExoPlayer video decoder between HW, HW+, and SW
+     * while preserving exact queue, position, speed, repeat, shuffle, and play state.
+     */
+    fun setVideoDecoderMode(mode: VideoDecoderMode) {
+        if (_state.value.decoderMode == mode) return
+        prefs.edit().putString(KEY_DECODER_MODE, mode.name).apply()
+
+        val oldPlayer = exoPlayer
+        val savedPosition = oldPlayer.currentPosition.coerceAtLeast(0L)
+        val savedIndex = oldPlayer.currentMediaItemIndex.coerceAtLeast(0)
+        val wasPlaying = oldPlayer.playWhenReady
+        val savedVolume = oldPlayer.volume
+        val savedSpeed = _state.value.playbackSpeed
+        val savedRepeat = oldPlayer.repeatMode
+        val savedShuffle = oldPlayer.shuffleModeEnabled
+
+        val savedMediaItems = buildList {
+            for (i in 0 until oldPlayer.mediaItemCount) {
+                add(oldPlayer.getMediaItemAt(i))
+            }
+        }
+
+        stopProgressTicker()
+        oldPlayer.removeListener(playerListener)
+        oldPlayer.release()
+
+        val nextPlayer = buildExoPlayer(mode)
+        nextPlayer.addListener(playerListener)
+        nextPlayer.volume = savedVolume
+        nextPlayer.playbackParameters = PlaybackParameters(savedSpeed)
+        nextPlayer.repeatMode = savedRepeat
+        nextPlayer.shuffleModeEnabled = savedShuffle
+
+        exoPlayer = nextPlayer
+
+        if (savedMediaItems.isNotEmpty()) {
+            val safeIdx = savedIndex.coerceIn(0, savedMediaItems.lastIndex)
+            nextPlayer.setMediaItems(savedMediaItems, safeIdx, savedPosition)
+            nextPlayer.prepare()
+            nextPlayer.playWhenReady = wasPlaying
+        }
+
+        _state.update {
+            it.copy(
+                decoderMode = mode,
+                playerRevision = it.playerRevision + 1,
+                positionMs = savedPosition,
+                errorMessage = null
+            )
+        }
+    }
+
+    private fun positionKey(item: DownloadEntity): String =
+        item.publishedUri?.takeIf { it.isNotBlank() } ?: item.savePath
+
+    private fun getSavedVideoPosition(item: DownloadEntity): Long {
+        if (!isVideoFile(item)) return 0L
+        val saved = positionPrefs.getLong(positionKey(item), 0L)
+        return if (saved >= RESUME_MIN_POSITION_MS) saved else 0L
+    }
+
+    private fun saveCurrentVideoPosition() {
+        val current = _state.value.currentItem ?: return
+        if (!isVideoFile(current)) return
+        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val dur = exoPlayer.duration.coerceAtLeast(0L)
+        val key = positionKey(current)
+        if (pos < RESUME_MIN_POSITION_MS || (dur > 10_000L && pos >= dur - RESUME_END_THRESHOLD_MS)) {
+            positionPrefs.edit().remove(key).apply()
+        } else {
+            positionPrefs.edit().putLong(key, pos).apply()
+        }
+    }
+
+    private fun clearSavedVideoPosition(item: DownloadEntity?) {
+        if (item == null || !isVideoFile(item)) return
+        positionPrefs.edit().remove(positionKey(item)).apply()
     }
 
     private fun loadMetadataFor(item: DownloadEntity) {
@@ -150,6 +306,8 @@ class MediaPlaybackController(context: Context) {
     }
 
     fun playItem(item: DownloadEntity, playlist: List<DownloadEntity> = listOf(item)) {
+        saveCurrentVideoPosition()
+
         val validQueue = playlist.ifEmpty { listOf(item) }
         val startIndex = validQueue.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
         val chosen = validQueue.getOrElse(startIndex) { item }
@@ -192,6 +350,7 @@ class MediaPlaybackController(context: Context) {
 
             val safeIndex = startIndex.coerceIn(0, mediaItems.lastIndex)
             val activeEntity = validQueue[safeIndex]
+            val resumePosMs = getSavedVideoPosition(activeEntity)
 
             _state.update {
                 it.copy(
@@ -201,13 +360,13 @@ class MediaPlaybackController(context: Context) {
                     currentIndex = safeIndex,
                     isVideo = isVideo,
                     isVideoFullscreenOpen = isVideo,
-                    positionMs = 0L,
+                    positionMs = resumePosMs,
                     durationMs = 0L,
                     errorMessage = null
                 )
             }
 
-            exoPlayer.setMediaItems(mediaItems, safeIndex, 0L)
+            exoPlayer.setMediaItems(mediaItems, safeIndex, resumePosMs)
             exoPlayer.prepare()
             exoPlayer.playWhenReady = true
 
@@ -224,14 +383,18 @@ class MediaPlaybackController(context: Context) {
     }
 
     fun pauseIfPlaying() {
+        saveCurrentVideoPosition()
         if (exoPlayer.isPlaying) {
             exoPlayer.pause()
         }
     }
 
     fun playQueueIndex(index: Int) {
+        saveCurrentVideoPosition()
         if (index in 0 until exoPlayer.mediaItemCount) {
-            exoPlayer.seekTo(index, 0L)
+            val targetItem = _state.value.queue.getOrNull(index)
+            val resumePos = targetItem?.let { getSavedVideoPosition(it) } ?: 0L
+            exoPlayer.seekTo(index, resumePos)
             exoPlayer.playWhenReady = true
         }
     }
@@ -243,6 +406,7 @@ class MediaPlaybackController(context: Context) {
     }
 
     fun closeVideoOverlay(pausePlayback: Boolean = true) {
+        saveCurrentVideoPosition()
         if (pausePlayback) {
             exoPlayer.pause()
         }
@@ -251,6 +415,7 @@ class MediaPlaybackController(context: Context) {
 
     fun togglePlayPause() {
         if (exoPlayer.isPlaying) {
+            saveCurrentVideoPosition()
             exoPlayer.pause()
         } else {
             if (exoPlayer.playbackState == Player.STATE_ENDED) {
@@ -264,6 +429,7 @@ class MediaPlaybackController(context: Context) {
         val clamped = positionMs.coerceIn(0L, exoPlayer.duration.coerceAtLeast(0L))
         exoPlayer.seekTo(clamped)
         _state.update { it.copy(positionMs = clamped) }
+        saveCurrentVideoPosition()
     }
 
     fun skipForward(deltaMs: Long = 10_000L) {
@@ -275,6 +441,7 @@ class MediaPlaybackController(context: Context) {
     }
 
     fun next() {
+        saveCurrentVideoPosition()
         if (exoPlayer.hasNextMediaItem()) {
             exoPlayer.seekToNextMediaItem()
             exoPlayer.play()
@@ -285,6 +452,7 @@ class MediaPlaybackController(context: Context) {
         if (exoPlayer.currentPosition > 3_000L) {
             exoPlayer.seekTo(0L)
         } else if (exoPlayer.hasPreviousMediaItem()) {
+            saveCurrentVideoPosition()
             exoPlayer.seekToPreviousMediaItem()
             exoPlayer.play()
         }
@@ -367,24 +535,36 @@ class MediaPlaybackController(context: Context) {
     }
 
     fun stopAndClear() {
+        saveCurrentVideoPosition()
         stopProgressTicker()
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
         com.boltdm.app.service.MusicPlaybackService.stop(appContext)
-        _state.value = PlaybackState(pipEnabled = _state.value.pipEnabled)
+        _state.value = PlaybackState(
+            pipEnabled = _state.value.pipEnabled,
+            decoderMode = _state.value.decoderMode,
+            playerRevision = _state.value.playerRevision
+        )
     }
 
     private fun startProgressTicker() {
         if (progressJob?.isActive == true) return
         progressJob = scope.launch {
             while (isActive) {
+                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val dur = exoPlayer.duration.coerceAtLeast(0L)
                 _state.update {
                     it.copy(
-                        positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
-                        durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                        positionMs = pos,
+                        durationMs = dur
                     )
                 }
-                delay(300L)
+                val now = System.currentTimeMillis()
+                if (_state.value.isVideo && now - lastPositionSaveMs >= 3_000L) {
+                    lastPositionSaveMs = now
+                    saveCurrentVideoPosition()
+                }
+                delay(350L)
             }
         }
     }
@@ -395,6 +575,10 @@ class MediaPlaybackController(context: Context) {
     }
 
     companion object {
+        private const val KEY_DECODER_MODE = "video_decoder_mode"
+        private const val RESUME_MIN_POSITION_MS = 3_000L
+        private const val RESUME_END_THRESHOLD_MS = 5_000L
+
         fun isPlayableMedia(item: DownloadEntity): Boolean =
             item.category == DownloadCategory.VIDEO || item.category == DownloadCategory.AUDIO
 

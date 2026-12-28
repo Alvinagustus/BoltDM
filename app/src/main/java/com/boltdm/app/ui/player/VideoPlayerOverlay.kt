@@ -150,6 +150,7 @@ fun VideoPlayerOverlay(
     var showAudioDialog by remember { mutableStateOf(false) }
     var showSubtitleDialog by remember { mutableStateOf(false) }
     var showEqualizer by remember { mutableStateOf(false) }
+    var showDecoderDialog by remember { mutableStateOf(false) }
 
     // Gesture HUD state
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
@@ -168,7 +169,7 @@ fun VideoPlayerOverlay(
     }
 
     // Observe ExoPlayer video dimensions to automatically pick Portrait vs Landscape
-    DisposableEffect(playbackController.exoPlayer, state.currentItem?.id) {
+    DisposableEffect(state.playerRevision, state.currentItem?.id) {
         val player = playbackController.exoPlayer
         fun applyDetectedSize(size: VideoSize) {
             if (!userOverrodeOrientation && size.width > 0 && size.height > 0) {
@@ -359,8 +360,14 @@ fun VideoPlayerOverlay(
                 }
             },
             update = { view ->
-                view.player = playbackController.exoPlayer
-                view.resizeMode = resizeModes[resizeIndex].first
+                val currentPlayer = playbackController.exoPlayer
+                if (view.player !== currentPlayer) {
+                    view.player = currentPlayer
+                }
+                val desiredResize = resizeModes[resizeIndex].first
+                if (view.resizeMode != desiredResize) {
+                    view.resizeMode = desiredResize
+                }
             },
             modifier = Modifier
                 .fillMaxSize()
@@ -527,6 +534,32 @@ fun VideoPlayerOverlay(
                                 tint = Color.White,
                                 modifier = Modifier.size(24.dp)
                             )
+                        }
+
+                        // Decoder Mode Pill (HW / HW+ / SW)
+                        Surface(
+                            onClick = { showDecoderDialog = true },
+                            color = if (state.decoderMode == com.boltdm.app.player.VideoDecoderMode.SW) {
+                                Color(0xFFFF9F0A)
+                            } else {
+                                Color.White.copy(alpha = 0.20f)
+                            },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.height(46.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 13.dp)
+                            ) {
+                                Text(
+                                    text = state.decoderMode.badge,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 14.sp
+                                    ),
+                                    color = Color.White
+                                )
+                            }
                         }
                     }
 
@@ -884,6 +917,52 @@ fun VideoPlayerOverlay(
         EqualizerSheet(
             equalizerEngine = equalizerEngine,
             onDismiss = { showEqualizer = false }
+        )
+    }
+
+    if (showDecoderDialog) {
+        AlertDialog(
+            onDismissRequest = { showDecoderDialog = false },
+            title = { Text("Video Decoder", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    com.boltdm.app.player.VideoDecoderMode.entries.forEach { mode ->
+                        val selected = state.decoderMode == mode
+                        Surface(
+                            onClick = {
+                                playbackController.setVideoDecoderMode(mode)
+                                hudToast = "Decoder: ${mode.title}"
+                                showDecoderDialog = false
+                            },
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                Text(
+                                    text = if (selected) "✓ ${mode.title}" else mode.title,
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
+                                    ),
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = mode.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDecoderDialog = false }) { Text("Close") }
+            }
         )
     }
 }

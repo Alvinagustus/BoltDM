@@ -634,28 +634,30 @@ fun ExpressiveWavyScrubber(
     var isHeld by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(progress) }
 
-    val infinite = rememberInfiniteTransition(label = "wave_phase")
-    val phase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1500, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "wave_phase_val"
-    )
-    val swell by animateFloatAsState(
+    val phaseState = if (isPlaying && !isHeld) {
+        val infinite = rememberInfiniteTransition(label = "wave_phase")
+        infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1500, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "wave_phase_val"
+        )
+    } else {
+        remember { mutableFloatStateOf(0f) }
+    }
+    val swellState = animateFloatAsState(
         targetValue = if (isPlaying && !isHeld) 1f else 0f,
         animationSpec = tween(durationMillis = 250),
         label = "wave_swell"
     )
-    val holdSpring by animateFloatAsState(
+    val holdSpringState = animateFloatAsState(
         targetValue = if (isHeld) 1f else 0f,
         animationSpec = spring(dampingRatio = 0.68f, stiffness = 520f),
         label = "scrubber_hold"
     )
-
-    val displayedProgress = if (isHeld) dragFraction else progress.coerceIn(0f, 1f)
 
     BoxWithConstraints(
         modifier = modifier
@@ -700,6 +702,9 @@ fun ExpressiveWavyScrubber(
         ) {
             val w = size.width
             val midY = size.height / 2f
+            val holdSpring = holdSpringState.value
+            val swell = swellState.value
+            val displayedProgress = if (isHeld) dragFraction else progress.coerceIn(0f, 1f)
             val strokePx = (4f + 4f * holdSpring).dp.toPx()
             val handleHalfH = (12f + 4f * holdSpring).dp.toPx() // 24.dp -> 32.dp total
             val handleWidth = 4.dp.toPx()
@@ -733,6 +738,7 @@ fun ExpressiveWavyScrubber(
                         cap = StrokeCap.Round
                     )
                 } else {
+                    val phase = phaseState.value
                     val wavelength = 22.dp.toPx()
                     val taperPx = 9.dp.toPx()
                     val span = activeEnd - pad
