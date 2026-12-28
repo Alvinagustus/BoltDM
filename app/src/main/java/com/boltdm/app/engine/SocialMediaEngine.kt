@@ -124,19 +124,21 @@ class SocialMediaEngine(private val context: Context) {
         // Resolve public Spotify track links via exact cross-platform match (ISRC) or Artist + Title metadata
         val effectiveTarget: String
         val effectivePreset: VideoQualityPreset
+        val resolvedTrack: ResolvedTrackTarget?
         if (UrlClassifier.isSpotifyUrl(url)) {
             onStatus("Resolving exact track match…")
-            val resolved = resolveSpotifyTarget(url)
+            resolvedTrack = resolveSpotifyTarget(url)
                 ?: throw IOException("Could not resolve track metadata. Make sure it is a public track link.")
-            if (resolved.directUrl != null) {
-                onStatus("Matched track: ${resolved.displayLabel}")
-                effectiveTarget = resolved.directUrl
+            if (resolvedTrack.directUrl != null) {
+                onStatus("Matched track: ${resolvedTrack.displayLabel}")
+                effectiveTarget = resolvedTrack.directUrl
             } else {
-                onStatus("Searching audio: ${resolved.displayLabel}")
-                effectiveTarget = "ytsearch1:${resolved.searchQuery} audio"
+                onStatus("Searching audio: ${resolvedTrack.displayLabel}")
+                effectiveTarget = "ytsearch1:${resolvedTrack.searchQuery} topic"
             }
             effectivePreset = if (qualityPreset.isAudioOnly) qualityPreset else VideoQualityPreset.AUDIO_BEST_ORIGINAL
         } else {
+            resolvedTrack = null
             effectiveTarget = url
             effectivePreset = qualityPreset
         }
@@ -196,6 +198,7 @@ class SocialMediaEngine(private val context: Context) {
                     qualityPreset = effectivePreset,
                     threadCount = threadCount,
                     strategy = strategy,
+                    resolvedTrack = resolvedTrack,
                     onProgress = onProgress
                 )
             } catch (e: CancellationException) {
@@ -222,6 +225,7 @@ class SocialMediaEngine(private val context: Context) {
         qualityPreset: VideoQualityPreset,
         threadCount: Int,
         strategy: YtStrategy,
+        resolvedTrack: ResolvedTrackTarget?,
         onProgress: (percent: Float, etaSeconds: Long, line: String) -> Unit
     ): SocialDownloadResult {
         val processId = processIdFor(downloadId)
@@ -252,11 +256,41 @@ class SocialMediaEngine(private val context: Context) {
                 if (strategy.embedThumbnail) {
                     addOption("--embed-thumbnail")
                 }
+                // Override file tags with the real track's Title & Artist instead of video uploader names
+                if (resolvedTrack != null) {
+                    val cleanTitle = resolvedTrack.title
+                        ?.replace("\"", "'")
+                        ?.replace("\\", "")
+                        ?.trim()
+                        ?.takeIf { it.isNotBlank() }
+                    val cleanArtist = resolvedTrack.artist
+                        ?.replace("\"", "'")
+                        ?.replace("\\", "")
+                        ?.trim()
+                        ?.takeIf { it.isNotBlank() }
+                    val metaArgs = buildString {
+                        if (cleanTitle != null) append(" -metadata \"title=$cleanTitle\"")
+                        if (cleanArtist != null) append(" -metadata \"artist=$cleanArtist\" -metadata \"album_artist=$cleanArtist\"")
+                    }.trim()
+                    if (metaArgs.isNotEmpty()) {
+                        addOption("--postprocessor-args", "Metadata+ffmpeg:$metaArgs")
+                    }
+                }
             } else {
                 addOption("--merge-output-format", "mp4")
             }
 
-            addOption("-o", File(workDir, "%(title).120s.%(ext)s").absolutePath)
+            val outputTemplate = if (resolvedTrack != null && !resolvedTrack.title.isNullOrBlank()) {
+                val baseName = if (!resolvedTrack.artist.isNullOrBlank()) {
+                    UrlClassifier.sanitizeFileName("${resolvedTrack.artist} - ${resolvedTrack.title}")
+                } else {
+                    UrlClassifier.sanitizeFileName(resolvedTrack.title)
+                }
+                "$baseName.%(ext)s"
+            } else {
+                "%(title).120s.%(ext)s"
+            }
+            addOption("-o", File(workDir, outputTemplate).absolutePath)
         }
 
         YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
@@ -289,6 +323,8 @@ class SocialMediaEngine(private val context: Context) {
     internal data class ResolvedTrackTarget(
         val directUrl: String? = null,
         val searchQuery: String? = null,
+        val title: String? = null,
+        val artist: String? = null,
         val displayLabel: String
     )
 
@@ -319,7 +355,13 @@ class SocialMediaEngine(private val context: Context) {
                 if (!embedHtml.isNullOrBlank()) {
                     val query = parseEmbedNextDataQuery(embedHtml)
                     if (!query.isNullOrBlank()) {
-                        return ResolvedTrackTarget(searchQuery = query, displayLabel = query)
+                        val (artist, title) = splitArtistTitle(query)
+                        return ResolvedTrackTarget(
+                            searchQuery = query,
+                            title = title,
+                            artist = artist,
+                            displayLabel = query
+                        )
                     }
                 }
             }
@@ -331,7 +373,13 @@ class SocialMediaEngine(private val context: Context) {
             if (!html.isNullOrBlank()) {
                 val query = parseTrackPageHtmlQuery(html)
                 if (!query.isNullOrBlank()) {
-                    return ResolvedTrackTarget(searchQuery = query, displayLabel = query)
+                    val (artist, title) = splitArtistTitle(query)
+                    return ResolvedTrackTarget(
+                        searchQuery = query,
+                        title = title,
+                        artist = artist,
+                        displayLabel = query
+                    )
                 }
             }
         }
@@ -384,6 +432,15 @@ class SocialMediaEngine(private val context: Context) {
         private const val KEY_LAST_UPDATE_MS = "last_ytdlp_update_ms"
         private const val UPDATE_INTERVAL_MS = 24L * 60L * 60L * 1000L // 24 hours
 
+        internal fun splitArtistTitle(query: String): Pair<String?, String> {
+            val idx = query.indexOf(" - ")
+            return if (idx > 0) {
+                query.substring(0, idx).trim().takeIf { it.isNotBlank() } to query.substring(idx + 3).trim()
+            } else {
+                null to query.trim()
+            }
+        }
+
         internal fun cleanSpotifyTrackUrl(rawUrl: String): String {
             val id = extractSpotifyTrackId(rawUrl)
             return if (id != null) "https://open.spotify.com/track/$id" else rawUrl.substringBefore('?')
@@ -398,19 +455,34 @@ class SocialMediaEngine(private val context: Context) {
             val links = root.optJSONObject("linksByPlatform")
             val entities = root.optJSONObject("entitiesByUniqueId")
 
-            // Extract human-readable "Artist - Title" from entities
-            var label: String? = null
+            // Prefer the canonical Spotify entity's title & artistName (exact original metadata)
+            var resolvedTitle: String? = null
+            var resolvedArtist: String? = null
             if (entities != null) {
-                val keys = entities.keys()
-                while (keys.hasNext()) {
-                    val entity = entities.optJSONObject(keys.next()) ?: continue
+                val primaryKey = root.optString("entityUniqueId").takeIf { it.isNotBlank() }
+                val orderedKeys = buildList {
+                    if (primaryKey != null) add(primaryKey)
+                    val keys = entities.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        if (k != primaryKey) add(k)
+                    }
+                }
+                for (key in orderedKeys) {
+                    val entity = entities.optJSONObject(key) ?: continue
                     val title = entity.optString("title").trim()
                     val artist = entity.optString("artistName").trim()
                     if (title.isNotBlank() && artist.isNotBlank()) {
-                        label = "$artist - $title"
+                        resolvedTitle = title
+                        resolvedArtist = artist
                         break
                     }
                 }
+            }
+            val label = if (!resolvedArtist.isNullOrBlank() && !resolvedTitle.isNullOrBlank()) {
+                "$resolvedArtist - $resolvedTitle"
+            } else {
+                resolvedTitle
             }
 
             // Prefer official YouTube Music -> YouTube -> SoundCloud direct URL
@@ -423,6 +495,8 @@ class SocialMediaEngine(private val context: Context) {
                 return ResolvedTrackTarget(
                     directUrl = directUrl,
                     searchQuery = label,
+                    title = resolvedTitle,
+                    artist = resolvedArtist,
                     displayLabel = label ?: "Matched audio"
                 )
             }
@@ -430,6 +504,8 @@ class SocialMediaEngine(private val context: Context) {
                 return ResolvedTrackTarget(
                     directUrl = null,
                     searchQuery = label,
+                    title = resolvedTitle,
+                    artist = resolvedArtist,
                     displayLabel = label
                 )
             }

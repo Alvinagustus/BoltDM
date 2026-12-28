@@ -49,8 +49,8 @@ enum class VideoQualityPreset(val label: String, val ytDlpFormat: String) {
     P720("720p HD", "bestvideo[height<=720]+bestaudio/best[height<=720]/best"),
     P480("480p SD", "bestvideo[height<=480]+bestaudio/best[height<=480]/best"),
     AUDIO_BEST_ORIGINAL(
-        "Best Original (Lossless / M4A / Opus)",
-        "bestaudio[ext=flac]/bestaudio[acodec=flac]/bestaudio[ext=wav]/bestaudio[ext=m4a]/bestaudio/best"
+        "Best Original (Lossless / Opus / M4A)",
+        "bestaudio[ext=flac]/bestaudio[acodec=flac]/bestaudio[ext=wav]/bestaudio/best"
     ),
     AUDIO_LOSSLESS(
         "Lossless (FLAC)",
