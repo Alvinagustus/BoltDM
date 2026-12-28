@@ -1,0 +1,77 @@
+name: Build & Publish Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle 8.8
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.8'
+
+      - name: Run unit tests & build APK
+        run: gradle testDebugUnitTest assembleDebug --no-daemon
+
+      - name: Prepare release asset
+        env:
+          TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+        run: |
+          mkdir -p release-assets
+          cp app/build/outputs/apk/debug/app-debug.apk "release-assets/BoltDM-${TAG_NAME}-universal.apk"
+          sha256sum "release-assets/BoltDM-${TAG_NAME}-universal.apk" | awk '{print $1 "  BoltDM-'"${TAG_NAME}"'-universal.apk"}' > release-assets/SHA256SUMS.txt
+          echo "TAG_NAME=${TAG_NAME}" >> "$GITHUB_ENV"
+          echo "SHA256=$(awk '{print $1}' release-assets/SHA256SUMS.txt)" >> "$GITHUB_ENV"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG_NAME }}
+          name: BoltDM ${{ env.TAG_NAME }}
+          body: |
+            ## BoltDM ${{ env.TAG_NAME }}
+
+            Native Android multi-threaded download manager and built-in offline video & music player.
+
+            ### Highlights
+            - **Multi-Threaded Direct Downloader**: Parallel segmented downloads (up to 16 threads) with exact pause/resume support.
+            - **Universal Media & Stream Extraction**: Built-in HLS (`.m3u8`) segmented downloader with AES-128 decryption, social/video extractor with automatic updates, and an off-screen WebView media sniffer fallback.
+            - **Built-in Video Player**: Auto-landscape orientation, Picture-in-Picture (PiP) with optional Auto-PiP toggle, swipe gestures for brightness/volume/seek, double-tap ±10s, screen lock, aspect ratio modes, and audio/subtitle track selection.
+            - **Built-in Music Player**: Full ID3 metadata & embedded artwork, Media3 notification/lock-screen controls, 5-band hardware Equalizer with live curve, Bass Boost, Virtualizer, presets, sleep timer, and queue management.
+            - **Multi-Folder Local Library**: Browse downloaded files alongside multiple user-picked device folders via Android SAF, plus real-time device storage tracking.
+            - **Adaptive Light & Dark UI**: Clean translucent floating navigation, smooth animations, and haptic feedback.
+
+            ### Installation
+            1. Download `BoltDM-${{ env.TAG_NAME }}-universal.apk` below.
+            2. On your Android device (Android 8.0 / API 26+), open the APK and allow **Install unknown apps** if prompted.
+
+            ### Checksum (SHA-256)
+            ```
+            ${{ env.SHA256 }}  BoltDM-${{ env.TAG_NAME }}-universal.apk
+            ```
+          files: |
+            release-assets/BoltDM-${{ env.TAG_NAME }}-universal.apk
+            release-assets/SHA256SUMS.txt
