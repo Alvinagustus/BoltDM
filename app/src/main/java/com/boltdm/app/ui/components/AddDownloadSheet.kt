@@ -73,8 +73,14 @@ fun AddDownloadSheet(
     } // 0 = Video, 1 = Audio
     var selectedVideoQuality by remember {
         mutableStateOf(
-            if (settings.defaultQuality == VideoQualityPreset.AUDIO_ONLY) VideoQualityPreset.BEST
+            if (settings.defaultQuality.isAudioOnly) VideoQualityPreset.BEST
             else settings.defaultQuality
+        )
+    }
+    var selectedAudioQuality by remember {
+        mutableStateOf(
+            if (settings.defaultQuality.isAudioOnly) settings.defaultQuality
+            else VideoQualityPreset.AUDIO_BEST_ORIGINAL
         )
     }
 
@@ -92,6 +98,11 @@ fun AddDownloadSheet(
         VideoQualityPreset.P1080 to "Full HD 1080p · MP4",
         VideoQualityPreset.P720 to "HD 720p · Smaller size",
         VideoQualityPreset.P480 to "SD 480p · Data saver"
+    )
+    val audioPresets = listOf(
+        VideoQualityPreset.AUDIO_BEST_ORIGINAL to "Keeps true lossless (FLAC/WAV) if available · zero re-encoding",
+        VideoQualityPreset.AUDIO_LOSSLESS to "Lossless FLAC container · Cover art & ID3 tags",
+        VideoQualityPreset.AUDIO_ONLY to "320 kbps MP3 · Maximum device compatibility"
     )
 
     ModalBottomSheet(
@@ -202,30 +213,43 @@ fun AddDownloadSheet(
                     }
                 } else {
                     AppleInsetGroup {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Best Audio (MP3 320k · Cover Art & ID3 Tags)",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = "YouTube Music, SoundCloud, Spotify, Bandcamp & more · Saves to Music",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                        audioPresets.forEachIndexed { idx, (preset, desc) ->
+                            val selected = selectedAudioQuality == preset
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .bounceClick(0.985f) { selectedAudioQuality = preset }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = preset.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = desc,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "Selected",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            if (idx < audioPresets.lastIndex) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = 14.dp),
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outline
                                 )
                             }
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = "Selected",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
                         }
                     }
                 }
@@ -273,7 +297,7 @@ fun AddDownloadSheet(
                 onClick = {
                     if (isValid) {
                         val finalQuality = if (isMediaSite && mediaMode == 1) {
-                            VideoQualityPreset.AUDIO_ONLY
+                            selectedAudioQuality
                         } else {
                             selectedVideoQuality
                         }

@@ -48,7 +48,18 @@ enum class VideoQualityPreset(val label: String, val ytDlpFormat: String) {
     P1080("1080p HD", "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"),
     P720("720p HD", "bestvideo[height<=720]+bestaudio/best[height<=720]/best"),
     P480("480p SD", "bestvideo[height<=480]+bestaudio/best[height<=480]/best"),
-    AUDIO_ONLY("Audio Only (M4A/MP3)", "bestaudio/best")
+    AUDIO_BEST_ORIGINAL(
+        "Best Original (Lossless / M4A / Opus)",
+        "bestaudio[ext=flac]/bestaudio[acodec=flac]/bestaudio[ext=wav]/bestaudio[ext=m4a]/bestaudio/best"
+    ),
+    AUDIO_LOSSLESS(
+        "Lossless (FLAC)",
+        "bestaudio[ext=flac]/bestaudio[acodec=flac]/bestaudio[acodec=alac]/bestaudio[ext=wav]/bestaudio/best"
+    ),
+    AUDIO_ONLY("MP3 320k (Universal)", "bestaudio/best");
+
+    val isAudioOnly: Boolean
+        get() = this == AUDIO_ONLY || this == AUDIO_BEST_ORIGINAL || this == AUDIO_LOSSLESS
 }
 
 data class UserSettings(

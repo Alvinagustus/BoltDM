@@ -172,7 +172,9 @@ class HlsStreamEngine(
             VideoQualityPreset.P1080 -> 1080
             VideoQualityPreset.P720 -> 720
             VideoQualityPreset.P480 -> 480
-            VideoQualityPreset.AUDIO_ONLY -> 360
+            VideoQualityPreset.AUDIO_ONLY,
+            VideoQualityPreset.AUDIO_BEST_ORIGINAL,
+            VideoQualityPreset.AUDIO_LOSSLESS -> 360
         }
         return sorted.firstOrNull { (it.height ?: 0) <= maxHeight } ?: sorted.last()
     }

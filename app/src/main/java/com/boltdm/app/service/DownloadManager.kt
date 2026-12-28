@@ -78,8 +78,8 @@ class DownloadManager(
             }
 
         val isAudioFirst = UrlClassifier.isAudioFirstUrl(url)
-        val quality = qualityPreset ?: if (isAudioFirst) VideoQualityPreset.AUDIO_ONLY else settings.defaultQuality
-        val category = categoryOverride ?: if (isAudioFirst || quality == VideoQualityPreset.AUDIO_ONLY) {
+        val quality = qualityPreset ?: if (isAudioFirst) VideoQualityPreset.AUDIO_BEST_ORIGINAL else settings.defaultQuality
+        val category = categoryOverride ?: if (isAudioFirst || quality.isAudioOnly) {
             DownloadCategory.AUDIO
         } else {
             UrlClassifier.classifyCategory(initialFileName, null, sourceType)
@@ -564,7 +564,7 @@ class DownloadManager(
         }
 
         val finalName = UrlClassifier.sanitizeFileName(ytResult.title)
-        val finalCategory = if (entity.qualityPreset == VideoQualityPreset.AUDIO_ONLY) {
+        val finalCategory = if (entity.qualityPreset.isAudioOnly) {
             DownloadCategory.AUDIO
         } else {
             UrlClassifier.classifyCategory(finalName, null, DownloadSourceType.SOCIAL_MEDIA)

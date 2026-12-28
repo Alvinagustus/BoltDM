@@ -130,7 +130,7 @@ class SocialMediaEngine(private val context: Context) {
                 ?: throw IOException("Could not read Spotify track title. Make sure it is a public track link.")
             onStatus("Searching audio: $query")
             effectiveTarget = "ytsearch1:$query official audio"
-            effectivePreset = VideoQualityPreset.AUDIO_ONLY
+            effectivePreset = if (qualityPreset.isAudioOnly) qualityPreset else VideoQualityPreset.AUDIO_BEST_ORIGINAL
         } else {
             effectiveTarget = url
             effectivePreset = qualityPreset
@@ -154,7 +154,7 @@ class SocialMediaEngine(private val context: Context) {
                 YtStrategy(
                     label = "YouTube compatible fallback",
                     extractorArgs = "youtube:player_client=android_vr,android,web",
-                    formatOverride = if (effectivePreset == VideoQualityPreset.AUDIO_ONLY) {
+                    formatOverride = if (effectivePreset.isAudioOnly) {
                         "bestaudio/best"
                     } else {
                         "best[ext=mp4]/18/best"
@@ -167,7 +167,7 @@ class SocialMediaEngine(private val context: Context) {
                 YtStrategy(label = "Default", embedThumbnail = true),
                 YtStrategy(
                     label = "Fallback best format",
-                    formatOverride = if (effectivePreset == VideoQualityPreset.AUDIO_ONLY) {
+                    formatOverride = if (effectivePreset.isAudioOnly) {
                         "bestaudio/best"
                     } else {
                         "best"
@@ -234,9 +234,14 @@ class SocialMediaEngine(private val context: Context) {
                 addOption("--extractor-args", strategy.extractorArgs)
             }
 
-            if (qualityPreset == VideoQualityPreset.AUDIO_ONLY) {
+            if (qualityPreset.isAudioOnly) {
                 addOption("-x")
-                addOption("--audio-format", "mp3")
+                val targetAudioFormat = when (qualityPreset) {
+                    VideoQualityPreset.AUDIO_LOSSLESS -> "flac"
+                    VideoQualityPreset.AUDIO_BEST_ORIGINAL -> "best"
+                    else -> "mp3"
+                }
+                addOption("--audio-format", targetAudioFormat)
                 addOption("--audio-quality", "0")
                 addOption("--embed-metadata")
                 if (strategy.embedThumbnail) {
