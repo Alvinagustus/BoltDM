@@ -56,6 +56,7 @@ fun AddDownloadSheet(
     initialUrl: String,
     settings: UserSettings,
     onDismiss: () -> Unit,
+    onOpenInBrowser: ((String) -> Unit)? = null,
     onConfirm: (
         url: String,
         customFileName: String?,
@@ -321,6 +322,21 @@ fun AddDownloadSheet(
                     text = "Start Download",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                 )
+            }
+
+            if (onOpenInBrowser != null && isValid) {
+                androidx.compose.material3.OutlinedButton(
+                    onClick = { onOpenInBrowser(url.trim()) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text(
+                        text = "Open in Ad-Free Browser",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                }
             }
         }
     }

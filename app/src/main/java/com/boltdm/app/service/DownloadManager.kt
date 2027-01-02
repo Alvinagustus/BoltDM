@@ -47,6 +47,7 @@ class DownloadManager(
     private val activeJobs = ConcurrentHashMap<Long, Job>()
     private val pausedIds = ConcurrentHashMap.newKeySet<Long>()
     private val canceledIds = ConcurrentHashMap.newKeySet<Long>()
+    private val sessionCookies = ConcurrentHashMap<Long, String>()
     private val scheduleMutex = Mutex()
 
     val downloadsFlow: Flow<List<DownloadWithSegments>> = dao.observeAllWithSegments()
@@ -62,7 +63,8 @@ class DownloadManager(
         threadCount: Int? = null,
         categoryOverride: DownloadCategory? = null,
         qualityPreset: VideoQualityPreset? = null,
-        referer: String? = null
+        referer: String? = null,
+        cookie: String? = null
     ): Long {
         val url = rawUrl.trim()
         val settings = settingsRepository.current()
@@ -102,6 +104,9 @@ class DownloadManager(
                 statusDetail = "Queued"
             )
         )
+        if (!cookie.isNullOrBlank()) {
+            sessionCookies[id] = cookie
+        }
 
         DownloadForegroundService.start(context)
         scheduleNext()
@@ -269,10 +274,45 @@ class DownloadManager(
                 resetSpeed = true
             )
 
-            when (entity.sourceType) {
-                DownloadSourceType.DIRECT -> runDirectDownload(entity)
-                DownloadSourceType.HLS -> runHlsDownload(entity)
-                DownloadSourceType.SOCIAL_MEDIA -> runSocialDownload(entity)
+            val savedCookie = sessionCookies[downloadId]
+            if (com.boltdm.app.engine.GoFileResolver.isGoFileUrl(entity.url)) {
+                dao.updateStatus(downloadId, DownloadStatus.PROBING, statusDetail = "Scanning GoFile folder…")
+                val entries = com.boltdm.app.engine.GoFileResolver.resolve(entity.url)
+                if (entries.isEmpty()) {
+                    throw IOException("Could not list files from GoFile. Try opening the link in the built-in Browser tab.")
+                }
+                val first = entries.first()
+                val firstWorkFile = File(stagingDir(), "dl_${System.currentTimeMillis()}_${first.name}")
+                val firstUpdated = entity.copy(
+                    url = first.directUrl,
+                    fileName = first.name,
+                    savePath = firstWorkFile.absolutePath,
+                    mimeType = first.mimeType,
+                    category = UrlClassifier.classifyCategory(first.name, first.mimeType, DownloadSourceType.DIRECT),
+                    sourceType = DownloadSourceType.DIRECT,
+                    totalBytes = first.sizeBytes,
+                    referer = first.referer,
+                    statusDetail = if (entries.size > 1) "Downloading 1 of ${entries.size} files…" else "Connecting…"
+                )
+                dao.updateDownload(firstUpdated)
+                sessionCookies[downloadId] = first.cookie
+                // Enqueue any additional files inside the same GoFile folder automatically
+                entries.drop(1).forEach { extra ->
+                    enqueue(
+                        rawUrl = extra.directUrl,
+                        customFileName = extra.name,
+                        threadCount = entity.threadCount,
+                        referer = extra.referer,
+                        cookie = extra.cookie
+                    )
+                }
+                runDirectDownload(firstUpdated, cookie = first.cookie)
+            } else {
+                when (entity.sourceType) {
+                    DownloadSourceType.DIRECT -> runDirectDownload(entity, cookie = savedCookie)
+                    DownloadSourceType.HLS -> runHlsDownload(entity, cookie = savedCookie)
+                    DownloadSourceType.SOCIAL_MEDIA -> runSocialDownload(entity)
+                }
             }
         } catch (e: CancellationException) {
             if (!pausedIds.contains(downloadId) && !canceledIds.contains(downloadId)) {

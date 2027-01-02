@@ -72,6 +72,8 @@ import com.boltdm.app.data.model.DownloadCategory
 import com.boltdm.app.data.model.DownloadStatus
 import com.boltdm.app.engine.UrlClassifier
 import com.boltdm.app.player.MediaPlaybackController
+import androidx.compose.material.icons.rounded.Public
+import com.boltdm.app.ui.components.AdBlockBrowserTab
 import com.boltdm.app.ui.components.AddDownloadSheet
 import com.boltdm.app.ui.components.AppleEmptyState
 import com.boltdm.app.ui.components.AppleInsetGroup
@@ -88,6 +90,7 @@ import com.boltdm.app.ui.player.VideoPlayerOverlay
 
 private enum class MainTab(val label: String, val largeTitle: String, val icon: ImageVector) {
     GRAB("Grab", "Grab", Icons.Rounded.Download),
+    BROWSER("Browser", "Browser", Icons.Rounded.Public),
     LIBRARY("Library", "Library", Icons.Rounded.VideoLibrary),
     SETTINGS("Settings", "Settings", Icons.Rounded.Settings)
 }
@@ -111,6 +114,7 @@ fun BoltDmScreen(
 
     var currentTab by remember { mutableStateOf(MainTab.GRAB) }
     var inlineUrlInput by remember { mutableStateOf("") }
+    var browserInitialUrl by remember { mutableStateOf<String?>(null) }
     var showAddSheet by remember { mutableStateOf(false) }
     var addSheetInitialUrl by remember { mutableStateOf("") }
     var showMenu by remember { mutableStateOf(false) }
@@ -162,8 +166,10 @@ fun BoltDmScreen(
     ) {
         if (!isInPipMode) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Large Title Header
-                Row(
+                // Large Title Header (hidden on Browser tab to maximize web viewport)
+                if (currentTab == MainTab.BROWSER) {
+                    Spacer(modifier = Modifier.statusBarsPadding())
+                } else Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
@@ -449,6 +455,23 @@ fun BoltDmScreen(
                                     }
                                 }
                             }
+                        }
+
+                        MainTab.BROWSER -> {
+                            AdBlockBrowserTab(
+                                initialUrl = browserInitialUrl,
+                                onConsumedInitialUrl = { browserInitialUrl = null },
+                                onStartDownload = { captured ->
+                                    viewModel.addDownload(
+                                        url = captured.url,
+                                        customFileName = captured.fileName,
+                                        referer = captured.referer,
+                                        cookie = captured.cookie
+                                    )
+                                    currentTab = MainTab.GRAB
+                                },
+                                bottomPadding = listBottomPadding
+                            )
                         }
 
                         MainTab.LIBRARY -> {
@@ -739,6 +762,11 @@ fun BoltDmScreen(
             initialUrl = addSheetInitialUrl,
             settings = state.settings,
             onDismiss = { showAddSheet = false },
+            onOpenInBrowser = { targetUrl ->
+                showAddSheet = false
+                browserInitialUrl = targetUrl
+                currentTab = MainTab.BROWSER
+            },
             onConfirm = { url, name, threads, category, quality ->
                 showAddSheet = false
                 viewModel.addDownload(

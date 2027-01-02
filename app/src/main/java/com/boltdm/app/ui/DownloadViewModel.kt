@@ -221,7 +221,9 @@ class DownloadViewModel(
         customFileName: String? = null,
         threadCount: Int? = null,
         categoryOverride: DownloadCategory? = null,
-        qualityPreset: VideoQualityPreset? = null
+        qualityPreset: VideoQualityPreset? = null,
+        referer: String? = null,
+        cookie: String? = null
     ) {
         viewModelScope.launch {
             if (url == detectedClipboardUrl.value) {
@@ -233,7 +235,9 @@ class DownloadViewModel(
                 customFileName = customFileName,
                 threadCount = threadCount,
                 categoryOverride = categoryOverride,
-                qualityPreset = qualityPreset
+                qualityPreset = qualityPreset,
+                referer = referer,
+                cookie = cookie
             )
         }
     }
