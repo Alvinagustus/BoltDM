@@ -89,6 +89,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -764,8 +765,9 @@ fun VideoPlayerOverlay(
                         .padding(horizontal = 18.dp, vertical = 14.dp)
                         .align(Alignment.BottomCenter)
                 ) {
+                    val livePosMs by playbackController.positionMsFlow.collectAsStateWithLifecycle()
                     val duration = state.durationMs.coerceAtLeast(1L)
-                    val displayPos = if (seekPreviewMs >= 0L) seekPreviewMs else state.positionMs
+                    val displayPos = if (seekPreviewMs >= 0L) seekPreviewMs else livePosMs
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),

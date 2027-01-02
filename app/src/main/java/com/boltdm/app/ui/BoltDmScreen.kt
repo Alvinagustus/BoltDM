@@ -150,11 +150,10 @@ fun BoltDmScreen(
     val hasMiniPlayer = playbackState.currentItem != null && !playbackState.isVideoFullscreenOpen && !isInPipMode
     val listBottomPadding = if (hasMiniPlayer) 168 else 104
 
-    val tabItems = listOf(
-        GlassTabItem("Grab", Icons.Rounded.Download, MaterialTheme.colorScheme.primary),
-        GlassTabItem("Library", Icons.Rounded.VideoLibrary, MaterialTheme.colorScheme.primary),
-        GlassTabItem("Settings", Icons.Rounded.Settings, MaterialTheme.colorScheme.primary)
-    )
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val tabItems = remember(primaryColor) {
+        MainTab.entries.map { tab -> GlassTabItem(tab.label, tab.icon, primaryColor) }
+    }
 
     androidx.compose.runtime.CompositionLocalProvider(
         androidx.compose.material3.LocalContentColor provides MaterialTheme.colorScheme.onBackground
@@ -246,8 +245,12 @@ fun BoltDmScreen(
                 ) { tab ->
                     when (tab) {
                         MainTab.GRAB -> {
-                            val activeQueue = state.downloads.filter { it.download.status != DownloadStatus.COMPLETED }
-                            val recentGrabs = state.downloads.filter { it.download.status == DownloadStatus.COMPLETED }
+                            val activeQueue = remember(state.downloads) {
+                                state.downloads.filter { it.download.status != DownloadStatus.COMPLETED }
+                            }
+                            val recentGrabs = remember(state.downloads) {
+                                state.downloads.filter { it.download.status == DownloadStatus.COMPLETED }
+                            }
 
                             LazyColumn(
                                 modifier = Modifier.fillMaxSize(),
@@ -533,6 +536,7 @@ fun BoltDmScreen(
                 AnimatedVisibility(visible = hasMiniPlayer) {
                     MiniPlayerBar(
                         state = playbackState,
+                        positionMsFlow = playbackController.positionMsFlow,
                         onExpand = {
                             if (playbackState.isVideo) {
                                 playbackController.openVideoOverlay()
@@ -740,6 +744,7 @@ fun BoltDmScreen(
     if (showNowPlayingSheet && playbackState.currentItem != null) {
         NowPlayingSheet(
             state = playbackState,
+            positionMsFlow = playbackController.positionMsFlow,
             equalizerEngine = playbackController.equalizerEngine,
             onDismiss = { showNowPlayingSheet = false },
             onSwitchToVideo = {

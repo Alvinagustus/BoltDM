@@ -90,6 +90,7 @@ class HlsStreamEngine(
         val keyCache = ConcurrentHashMap<String, ByteArray>()
         val completedCount = AtomicInteger(0)
         val downloadedBytes = AtomicLong(0L)
+        val lastProgressMs = AtomicLong(0L)
         val startTime = System.currentTimeMillis()
 
         // Count already-downloaded segments for resume
@@ -125,20 +126,24 @@ class HlsStreamEngine(
 
                     val done = completedCount.incrementAndGet()
                     val bytes = downloadedBytes.addAndGet(raw.size.toLong())
-                    val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.25)
-                    val speed = (bytes / elapsedSec).toLong()
-                    val percent = (done * 100f / segments.size).coerceIn(0f, 99f)
-                    val estTotal = if (done > 0) (bytes * segments.size) / done else -1L
-                    val eta = if (estTotal > bytes && speed > 0L) (estTotal - bytes) / speed else -1L
+                    val now = System.currentTimeMillis()
+                    val prev = lastProgressMs.get()
+                    if (done == segments.size || (now - prev >= 300L && lastProgressMs.compareAndSet(prev, now))) {
+                        val elapsedSec = ((now - startTime) / 1000.0).coerceAtLeast(0.25)
+                        val speed = (bytes / elapsedSec).toLong()
+                        val percent = (done * 100f / segments.size).coerceIn(0f, 99f)
+                        val estTotal = if (done > 0) (bytes * segments.size) / done else -1L
+                        val eta = if (estTotal > bytes && speed > 0L) (estTotal - bytes) / speed else -1L
 
-                    listener.onProgress(
-                        downloadedBytes = bytes,
-                        estimatedTotalBytes = estTotal,
-                        speedBytesPerSec = speed,
-                        etaSeconds = eta,
-                        progressPercent = percent,
-                        statusDetail = "HLS segment $done/${segments.size}"
-                    )
+                        listener.onProgress(
+                            downloadedBytes = bytes,
+                            estimatedTotalBytes = estTotal,
+                            speedBytesPerSec = speed,
+                            etaSeconds = eta,
+                            progressPercent = percent,
+                            statusDetail = "HLS segment $done/${segments.size}"
+                        )
+                    }
                 }
             }
         }
@@ -146,12 +151,12 @@ class HlsStreamEngine(
 
         listener.onMerging()
 
-        // Merge init segment + ordered media segments into output file
-        FileOutputStream(outputFile).use { out ->
-            initFile?.inputStream()?.use { it.copyTo(out) }
+        // Zero-copy kernel-space merge via FileChannel.transferTo (sendfile / copy_file_range)
+        FileOutputStream(outputFile).channel.use { outChannel ->
+            initFile?.let { transferFileZeroCopy(it, outChannel) }
             for (seg in segments) {
                 ensureActive()
-                segmentFile(tempDir, seg.index).inputStream().use { it.copyTo(out) }
+                transferFileZeroCopy(segmentFile(tempDir, seg.index), outChannel)
             }
         }
 
@@ -159,6 +164,18 @@ class HlsStreamEngine(
         tempDir.deleteRecursively()
 
         outputFile
+    }
+
+    private fun transferFileZeroCopy(src: File, dstChannel: java.nio.channels.FileChannel) {
+        java.io.FileInputStream(src).channel.use { inChannel ->
+            var pos = 0L
+            val size = inChannel.size()
+            while (pos < size) {
+                val transferred = inChannel.transferTo(pos, minOf(8L * 1024L * 1024L, size - pos), dstChannel)
+                if (transferred <= 0L) break
+                pos += transferred
+            }
+        }
     }
 
     private fun segmentFile(tempDir: File, index: Int): File =

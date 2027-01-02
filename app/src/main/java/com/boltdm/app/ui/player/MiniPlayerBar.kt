@@ -51,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.boltdm.app.player.PlaybackState
 import com.boltdm.app.ui.components.AnimatedEqualizerBars
 import com.boltdm.app.ui.components.LiquidGlassSurface
@@ -66,6 +67,7 @@ import kotlin.math.roundToInt
 @Composable
 fun MiniPlayerBar(
     state: PlaybackState,
+    positionMsFlow: kotlinx.coroutines.flow.StateFlow<Long>,
     onExpand: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
@@ -118,8 +120,14 @@ fun MiniPlayerBar(
         onClick = onExpand
     ) {
         Column {
+            val posMs by positionMsFlow.collectAsStateWithLifecycle()
+            val progressFrac = if (state.durationMs > 0L) {
+                (posMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
             LinearProgressIndicator(
-                progress = { state.progressFraction },
+                progress = { progressFrac },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(2.5.dp),

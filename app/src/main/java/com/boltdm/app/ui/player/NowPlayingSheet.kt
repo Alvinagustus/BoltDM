@@ -100,6 +100,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.boltdm.app.player.AudioEqualizerEngine
 import com.boltdm.app.player.MediaPlaybackController
 import com.boltdm.app.player.PlaybackState
@@ -125,6 +126,7 @@ import kotlin.math.roundToInt
 @Composable
 fun NowPlayingSheet(
     state: PlaybackState,
+    positionMsFlow: kotlinx.coroutines.flow.StateFlow<Long>,
     equalizerEngine: AudioEqualizerEngine,
     onDismiss: () -> Unit,
     onSwitchToVideo: () -> Unit,
@@ -459,9 +461,15 @@ fun NowPlayingSheet(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Hold-Reactive Tapered Wavy Progress Scrubber
+                // Hold-Reactive Tapered Wavy Progress Scrubber (isolated position stream)
+                val livePositionMs by positionMsFlow.collectAsStateWithLifecycle()
+                val liveProgressFraction = if (state.durationMs > 0L) {
+                    (livePositionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
                 ExpressiveWavyScrubber(
-                    progress = state.progressFraction,
+                    progress = liveProgressFraction,
                     isPlaying = state.isPlaying,
                     accentColor = softAccent,
                     onPreviewFraction = { frac -> scrubPreviewFraction = frac },
@@ -476,7 +484,7 @@ fun NowPlayingSheet(
                 // Timestamps (with live scrub preview) + Quality Badge + Speed Pill
                 val shownPositionMs = scrubPreviewFraction?.let { frac ->
                     (frac * state.durationMs.coerceAtLeast(1L)).toLong()
-                } ?: state.positionMs
+                } ?: livePositionMs
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),

@@ -59,11 +59,20 @@ object FilePublisher {
             ?: throw IOException("Failed to create MediaStore entry for $fileName")
 
         try {
-            resolver.openOutputStream(uri)?.use { out ->
-                sourceFile.inputStream().use { input ->
-                    input.copyTo(out, bufferSize = 64 * 1024)
+            val pfd = resolver.openFileDescriptor(uri, "w")
+            if (pfd != null) {
+                pfd.use { descriptor ->
+                    java.io.FileOutputStream(descriptor.fileDescriptor).channel.use { outChannel ->
+                        transferFileZeroCopy(sourceFile, outChannel)
+                    }
                 }
-            } ?: throw IOException("Unable to open MediaStore output stream")
+            } else {
+                resolver.openOutputStream(uri)?.use { out ->
+                    sourceFile.inputStream().use { input ->
+                        input.copyTo(out, bufferSize = 256 * 1024)
+                    }
+                } ?: throw IOException("Unable to open MediaStore output stream")
+            }
 
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
@@ -93,13 +102,27 @@ object FilePublisher {
         val targetFile = uniqueFile(targetDir, fileName)
 
         if (!sourceFile.renameTo(targetFile)) {
-            sourceFile.copyTo(targetFile, overwrite = true)
+            java.io.FileOutputStream(targetFile).channel.use { outChannel ->
+                transferFileZeroCopy(sourceFile, outChannel)
+            }
             sourceFile.delete()
         }
         return PublishedFile(
             displayPath = targetFile.absolutePath,
             contentUri = null
         )
+    }
+
+    internal fun transferFileZeroCopy(sourceFile: File, outChannel: java.nio.channels.FileChannel) {
+        java.io.FileInputStream(sourceFile).channel.use { inChannel ->
+            var pos = 0L
+            val size = inChannel.size()
+            while (pos < size) {
+                val transferred = inChannel.transferTo(pos, minOf(8L * 1024L * 1024L, size - pos), outChannel)
+                if (transferred <= 0L) break
+                pos += transferred
+            }
+        }
     }
 
     private fun uniqueFile(dir: File, fileName: String): File {

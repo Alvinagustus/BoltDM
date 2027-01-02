@@ -88,6 +88,10 @@ class MediaPlaybackController(context: Context) {
     private val _state = MutableStateFlow(PlaybackState(decoderMode = initialDecoderMode))
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
 
+    /** High-frequency playback position stream isolated from [state] to prevent root UI recompositions. */
+    private val _positionMs = MutableStateFlow(0L)
+    val positionMsFlow: StateFlow<Long> = _positionMs.asStateFlow()
+
     var exoPlayer: ExoPlayer = buildExoPlayer(initialDecoderMode)
         private set
 
@@ -118,11 +122,11 @@ class MediaPlaybackController(context: Context) {
             if (playbackState == Player.STATE_ENDED) {
                 clearSavedVideoPosition(_state.value.currentItem)
             }
+            _positionMs.value = exoPlayer.currentPosition.coerceAtLeast(0L)
             _state.update {
                 it.copy(
                     isBuffering = playbackState == Player.STATE_BUFFERING,
-                    durationMs = exoPlayer.duration.coerceAtLeast(0L),
-                    positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    durationMs = exoPlayer.duration.coerceAtLeast(0L)
                 )
             }
         }
@@ -131,13 +135,13 @@ class MediaPlaybackController(context: Context) {
             saveCurrentVideoPosition()
             val index = exoPlayer.currentMediaItemIndex
             val nextItem = _state.value.queue.getOrNull(index)
+            _positionMs.value = exoPlayer.currentPosition.coerceAtLeast(0L)
             _state.update { s ->
                 s.copy(
                     currentIndex = index,
                     currentItem = nextItem ?: s.currentItem,
                     currentMetadata = nextItem?.let { metadataExtractor.getCached(it) },
                     isVideo = nextItem?.let { isVideoFile(it) } ?: s.isVideo,
-                    positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
                     durationMs = exoPlayer.duration.coerceAtLeast(0L),
                     errorMessage = null
                 )
@@ -351,6 +355,7 @@ class MediaPlaybackController(context: Context) {
             val safeIndex = startIndex.coerceIn(0, mediaItems.lastIndex)
             val activeEntity = validQueue[safeIndex]
             val resumePosMs = getSavedVideoPosition(activeEntity)
+            _positionMs.value = resumePosMs
 
             _state.update {
                 it.copy(
@@ -428,7 +433,7 @@ class MediaPlaybackController(context: Context) {
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceIn(0L, exoPlayer.duration.coerceAtLeast(0L))
         exoPlayer.seekTo(clamped)
-        _state.update { it.copy(positionMs = clamped) }
+        _positionMs.value = clamped
         saveCurrentVideoPosition()
     }
 
@@ -451,6 +456,7 @@ class MediaPlaybackController(context: Context) {
     fun previous() {
         if (exoPlayer.currentPosition > 3_000L) {
             exoPlayer.seekTo(0L)
+            _positionMs.value = 0L
         } else if (exoPlayer.hasPreviousMediaItem()) {
             saveCurrentVideoPosition()
             exoPlayer.seekToPreviousMediaItem()
@@ -540,6 +546,7 @@ class MediaPlaybackController(context: Context) {
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
         com.boltdm.app.service.MusicPlaybackService.stop(appContext)
+        _positionMs.value = 0L
         _state.value = PlaybackState(
             pipEnabled = _state.value.pipEnabled,
             decoderMode = _state.value.decoderMode,
@@ -553,18 +560,16 @@ class MediaPlaybackController(context: Context) {
             while (isActive) {
                 val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                 val dur = exoPlayer.duration.coerceAtLeast(0L)
-                _state.update {
-                    it.copy(
-                        positionMs = pos,
-                        durationMs = dur
-                    )
+                _positionMs.value = pos
+                if (dur != _state.value.durationMs) {
+                    _state.update { it.copy(durationMs = dur) }
                 }
                 val now = System.currentTimeMillis()
                 if (_state.value.isVideo && now - lastPositionSaveMs >= 3_000L) {
                     lastPositionSaveMs = now
                     saveCurrentVideoPosition()
                 }
-                delay(350L)
+                delay(250L)
             }
         }
     }

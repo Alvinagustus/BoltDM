@@ -291,6 +291,7 @@ class DownloadManager(
                     category = UrlClassifier.classifyCategory(first.name, first.mimeType, DownloadSourceType.DIRECT),
                     sourceType = DownloadSourceType.DIRECT,
                     totalBytes = first.sizeBytes,
+                    threadCount = minOf(entity.threadCount, 2),
                     referer = first.referer,
                     statusDetail = if (entries.size > 1) "Downloading 1 of ${entries.size} files…" else "Connecting…"
                 )
@@ -301,7 +302,7 @@ class DownloadManager(
                     enqueue(
                         rawUrl = extra.directUrl,
                         customFileName = extra.name,
-                        threadCount = entity.threadCount,
+                        threadCount = minOf(entity.threadCount, 2),
                         referer = extra.referer,
                         cookie = extra.cookie
                     )

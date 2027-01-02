@@ -659,6 +659,8 @@ fun ExpressiveWavyScrubber(
         label = "scrubber_hold"
     )
 
+    val wavePath = remember { Path() }
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
@@ -725,7 +727,8 @@ fun ExpressiveWavyScrubber(
                 )
             }
 
-            // Active played track (tapered sine wave when playing, smooth thick bar when paused/held)
+            // Active played track: zero-allocation Path.rewind() + unit-vector rotation recurrence
+            // (1 sin/cos per frame instead of ~400 sin() evaluations per frame)
             val activeEnd = (thumbX - gap).coerceAtLeast(pad)
             if (activeEnd > pad + 1f) {
                 val ampPx = (3.6f * swell).dp.toPx()
@@ -742,15 +745,25 @@ fun ExpressiveWavyScrubber(
                     val wavelength = 22.dp.toPx()
                     val taperPx = 9.dp.toPx()
                     val span = activeEnd - pad
-                    val steps = (span / 2.5f).toInt().coerceAtLeast(4)
-                    val wavePath = Path()
+                    val steps = (span / 3f).toInt().coerceAtLeast(4)
+                    val dx = span / steps
+                    val angleStep = (dx / wavelength) * (2.0 * PI)
+                    val sinStep = sin(angleStep).toFloat()
+                    val cosStep = kotlin.math.cos(angleStep).toFloat()
+                    var s = sin(-phase.toDouble()).toFloat()
+                    var c = kotlin.math.cos(-phase.toDouble()).toFloat()
+
+                    wavePath.rewind()
                     for (i in 0..steps) {
-                        val x = pad + (i.toFloat() / steps) * span
+                        val x = pad + i * dx
                         val distStart = x - pad
                         val distEnd = activeEnd - x
                         val taper = min(1f, min(distStart, distEnd) / taperPx).coerceIn(0f, 1f)
-                        val y = midY + sin(((x - pad) / wavelength) * (2f * PI.toFloat()) - phase) * ampPx * taper
+                        val y = midY + s * ampPx * taper
                         if (i == 0) wavePath.moveTo(x, y) else wavePath.lineTo(x, y)
+                        val nextS = s * cosStep + c * sinStep
+                        c = c * cosStep - s * sinStep
+                        s = nextS
                     }
                     drawPath(
                         path = wavePath,
